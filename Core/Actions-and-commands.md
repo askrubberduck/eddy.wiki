@@ -1,5 +1,3 @@
-# Core: actions and commands
-
 Actions name facts. Commands perform work and turn the outcome into another fact. `src/scope.ts#emit`
 puts both through one stream; a separate async-event theology would not improve it.
 

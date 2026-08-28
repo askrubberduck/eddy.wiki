@@ -1,5 +1,3 @@
-# Core: testing
-
 `@askrubberduck/eddy/testing` is a separate entry point. `src/testing.ts#createTestScope` adds an
 action recorder and reset helpers. It does not add a second runtime with kinder semantics for tests.
 

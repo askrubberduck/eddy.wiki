@@ -1,5 +1,3 @@
-# Integration: writing a binding
-
 A binding adapts `src/scope.ts#Scope` stable snapshots to a framework's external-store primitive. If
 the framework already has that primitive, use it. Reimplementing reactivity would add code and remove
 evidence.
@@ -56,7 +54,7 @@ stage a rival election.
 
 The guarantee depends on application immutability. Development catches many mutations through
 freezing. Production does not, and collection internal slots cannot be frozen in either build. See
-[[Core-Equality]].
+[[Core/Equality-and-state-values]].
 
 ## Notification timing
 
@@ -162,5 +160,5 @@ At minimum, test:
 An unexecuted binding sketch is not documentation for a supported integration. It is a note to the
 future, and the future already has enough notes.
 
-See [[Integration-React]] for the shipped implementation and [[Architecture]] for the queue it sits
+See [[Integration/React]] for the shipped implementation and [[Architecture]] for the queue it sits
 on.

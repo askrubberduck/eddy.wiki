@@ -1,5 +1,3 @@
-# Core: domains
-
 A domain is a reusable blueprint built by `src/domain.ts#defineDomain`. It owns a contract and an
 implementation. A scope owns its state. Confusing those two is how module singletons become
 accidental databases.
@@ -55,7 +53,7 @@ type Neighbours = UsesOf<'cart'>
 ```
 
 `Readable<'cart'>` is the flattened, shallow-readonly combination of written fields and views.
-Readonly is not a force field around nested arrays. [[Core-Equality]] owns the runtime state contract.
+Readonly is not a force field around nested arrays. [[Core/Equality-and-state-values]] owns the runtime state contract.
 
 ## Implement it
 
@@ -319,5 +317,5 @@ The registry is program-wide:
 These are architectural limits, not missing convenience helpers. Namespace domain names when a
 shared program may contain third-party definitions.
 
-See [[Core-Actions-And-Commands]] for action semantics, [[Core-Views]] for derivation, and
-[[Core-Scopes]] for instantiation.
+See [[Core/Actions-and-commands]] for action semantics, [[Core/Views]] for derivation, and
+[[Core/Scopes]] for instantiation.

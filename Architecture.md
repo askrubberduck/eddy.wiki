@@ -1,5 +1,3 @@
-# Architecture
-
 This is the machine rooted at `src/scope.ts#createScope`, not the machine somebody hoped to write in
 a planning document.
 
@@ -96,7 +94,7 @@ Reducers and views work on drafts. If a reducer, equality check, view, or root v
 nothing from that action is published. On an invocation pass the promise returned by `emit` rejects
 with that error; on a terminal pass the handler has already settled, so the error goes to
 `onUnhandledError` and the promise keeps the handler's own outcome — unless the invocation was
-cancelled, which outranks both. See [[Core-Actions-And-Commands]] for that split.
+cancelled, which outranks both. See [[Core/Actions-and-commands]] for that split.
 
 The guarantee assumes immutable input. In production, a reducer can mutate a nested object already
 owned by live state before throwing. That mutation happened outside the transaction because it reused

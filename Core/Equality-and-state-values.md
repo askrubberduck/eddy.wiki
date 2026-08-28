@@ -1,5 +1,3 @@
-# Core: equality and state values
-
 `src/internal/equal.ts#isEqual` decides whether reducers changed state, views recompute, view results
 keep their references, and watchers fire. A wrong answer does not merely waste a render; it can hide
 a state transition. This is therefore a contract, not an implementation footnote.
@@ -146,4 +144,4 @@ A seed factory is still the way to give each scope its own graph without a clone
 If these rules are inconvenient, a custom external store may be the correct answer. Forcing an
 unsupported object through a cast merely schedules the argument with production.
 
-See [[Core-Views]] for memoisation and [[Architecture]] for the transaction that equality gates.
+See [[Core/Views]] for memoisation and [[Architecture]] for the transaction that equality gates.

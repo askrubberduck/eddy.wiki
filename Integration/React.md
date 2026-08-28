@@ -1,5 +1,3 @@
-# Integration: React
-
 `@askrubberduck/eddy/react` is the shipped framework binding. It starts at
 `src/react.ts#createScopeHooks`, requires React 18, and exports:
 
@@ -72,7 +70,7 @@ Returns the whole readable domain: written fields and views. It re-renders when 
 identity changes. Scope subscriptions are broad, but `useSyncExternalStore` ignores notifications
 whose snapshot reference is unchanged, so another domain moving does not re-render this component.
 
-This relies directly on the core reference-stability contract in [[Core-Views]]. There is no second
+This relies directly on the core reference-stability contract in [[Core/Views]]. There is no second
 memo wrapped around `scope.read`.
 
 ### `useDomainValue`

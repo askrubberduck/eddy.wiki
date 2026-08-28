@@ -1,5 +1,3 @@
-# Core: scopes
-
 A scope is one running store. Hold the reference or you do not have the store. There is no global
 lookup, default-scope registry, or string address masquerading as dependency injection.
 
@@ -183,7 +181,7 @@ address registered twice.
 Two things to know before reaching for it. It sees every action's input, every result, **and every
 `failed` action's error** — so a sink attached here records payloads and thrown errors that a
 per-address listener would not, and an error carries whatever the throwing code put in it. That is
-the host's choice, and the same ceiling `Core-Logging` describes applies. And a listener that emits
+the host's choice, and the same ceiling `Core/Logging` describes applies. And a listener that emits
 unconditionally re-enters
 itself, because its own emission is another action it observes — at one address that takes emitting
 your own action, at `'*'` it takes emitting anything. The scope's cascade guard stops it, reports
@@ -380,4 +378,4 @@ retain its closure until it finishes. Own the lifetime or own the leak.
 
 There is no per-domain disposal. Domain lifetimes that differ belong in different scopes.
 
-See [[Architecture]] for dispatch ordering and [[Integration-React]] for provider and hydration use.
+See [[Architecture]] for dispatch ordering and [[Integration/React]] for provider and hydration use.
