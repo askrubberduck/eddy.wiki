@@ -1,6 +1,5 @@
-[[Home]]
-
-[[Architecture]]
+- [[Home]]
+- [[Architecture]]
 
 **Core**
 

@@ -9,26 +9,21 @@ queue. Reusing one definition in two scopes creates two stores.
 
 ```mermaid
 flowchart TD
-  D[Domain definitions] --> A[createScope A]
-  D --> B[createScope B]
+  D["Domain definitions<br/><i>inert: name, seed, declarations</i>"]
+  D -->|createScope| SA
+  D -->|createScope| SB
 
-  subgraph SA[Scope A]
-    QA[FIFO queue]
-    HA[Hosted state]
-    VA[View caches]
-    LA[Listeners]
-    QA --> HA --> VA
-    HA --> LA
+  subgraph A["Scope A"]
+    SA["queue · hosted state<br/>view caches · listeners"]
   end
 
-  subgraph SB[Scope B]
-    QB[FIFO queue]
-    HB[Hosted state]
-    VB[View caches]
-    LB[Listeners]
-    QB --> HB --> VB
-    HB --> LB
+  subgraph B["Scope B"]
+    SB["queue · hosted state<br/>view caches · listeners"]
   end
+
+  C(["<b>__seq counter on globalThis</b><br/>one per realm, shared by every scope"])
+  SA -.->|stamps| C
+  SB -.->|stamps| C
 ```
 
 The scopes share code, the action counter described under **Sequence stamps** below, and nothing else
