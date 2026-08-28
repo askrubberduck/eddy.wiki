@@ -1,4 +1,8 @@
-Each scope traces its own dispatch path. The trace is silent by default. Errors are not.
+Something dispatched and you would like to know what. Not in production, where a trace is noise and
+a cost, but right now, in this scope, while you are looking at it.
+
+Each scope traces its own dispatch path, and the two questions are configured separately because
+they have different consequences: the trace is silent by default, and errors are not.
 
 ## Configure it
 

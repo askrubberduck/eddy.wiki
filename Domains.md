@@ -1,6 +1,11 @@
-A domain is a reusable blueprint built by `src/domain.ts#defineDomain`. It owns a contract and an
-implementation. A scope owns its state. Confusing those two is how module singletons become
-accidental databases.
+You want a cart. You write a module, give it some state, export a few functions — and now every test
+in the suite shares that cart, and one of them is failing because another one bought a mug.
+
+A domain is the other answer: a reusable blueprint that owns a contract and an implementation and no
+state at all. The state belongs to whichever scope hosts it, so two scopes are two carts. Confusing
+the blueprint with the store is how module singletons become accidental databases.
+
+Blueprints are built by `src/domain.ts#defineDomain`.
 
 ## Declare the contract
 

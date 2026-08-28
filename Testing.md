@@ -1,5 +1,13 @@
-`@askrubberduck/eddy/testing` is a separate entry point. `src/testing.ts#createTestScope` adds an
-action recorder and reset helpers. It does not add a second runtime with kinder semantics for tests.
+You want to assert that emitting one thing dispatched another. In a store with a module-level
+singleton that means remembering to reset it between tests, and finding out you forgot when a
+suite passes alone and fails in CI.
+
+Here a test builds its own scope, so isolation is the default rather than a discipline.
+`@askrubberduck/eddy/testing` is a separate entry point adding an action recorder and reset helpers
+on top of that. What it does not add is a second runtime with kinder semantics for tests — you are
+testing the store you ship.
+
+Test scopes come from `src/testing.ts#createTestScope`.
 
 ## Surface
 

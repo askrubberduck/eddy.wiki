@@ -1,6 +1,13 @@
-`src/internal/equal.ts#isEqual` decides whether reducers changed state, views recompute, view results
-keep their references, and watchers fire. A wrong answer does not merely waste a render; it can hide
-a state transition. This is therefore a contract, not an implementation footnote.
+Your reducer returned a new object with the same contents. Did anything change? Every interesting
+behaviour here hangs on that one question: whether subscribers hear about it, whether views
+recompute, whether a view keeps its previous reference, whether a watcher fires.
+
+Get it wrong in one direction and you waste a render. Get it wrong in the other and a state
+transition disappears with nobody notified — which is why this is a contract rather than an
+implementation footnote, and why the set of values state may hold is small enough to answer the
+question exactly.
+
+The comparison is `src/internal/equal.ts#isEqual`.
 
 ## Supported values
 

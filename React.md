@@ -1,5 +1,12 @@
-`@askrubberduck/eddy/react` is the shipped framework binding. It starts at
-`src/react.ts#createScopeHooks`, requires React 18, and exports:
+You have a scope and a component tree, and you would like the second to re-render when the first
+changes — without a context provider per domain, and without a selector that fires on every action
+in the store.
+
+`@askrubberduck/eddy/react` is the shipped binding. Hooks are built from a scope rather than
+imported loose, so they only accept domains that scope actually hosts and a typo is a compile error
+instead of an undefined at runtime.
+
+It starts at `src/react.ts#createScopeHooks`, requires React 18, and exports:
 
 ```ts
 createScopeHooks

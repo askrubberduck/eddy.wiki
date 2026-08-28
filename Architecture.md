@@ -1,5 +1,8 @@
-This is the machine rooted at `src/scope.ts#createScope`, not the machine somebody hoped to write in
-a planning document.
+You emitted an action. Something changed, a component re-rendered, an effect fired a request — and
+somewhere in there is an order you are now relying on without having read it.
+
+This page is that order. It describes the machine as built, not the one somebody hoped to write in a
+planning document, and it starts at `src/scope.ts#createScope`.
 
 ## Blueprint and instance
 

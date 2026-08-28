@@ -1,5 +1,12 @@
-Actions name facts. Commands perform work and turn the outcome into another fact. `src/scope.ts#emit`
-puts both through one stream; a separate async-event theology would not improve it.
+Something happened, and something has to happen because of it. The usual split is one system for the
+synchronous half and a second, stranger system for the asynchronous half, with its own vocabulary
+you get to learn.
+
+Here there is one. Actions name facts. Commands perform work and turn the outcome into another fact,
+which is to say another action. Both go through the same stream, in the same order, with the same
+rules — a separate async-event theology would not improve it.
+
+Both are emitted through `src/scope.ts#emit`.
 
 ## Two action kinds
 

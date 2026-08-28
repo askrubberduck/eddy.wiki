@@ -1,5 +1,10 @@
-A scope is one running store. Hold the reference or you do not have the store. There is no global
-lookup, default-scope registry, or string address masquerading as dependency injection.
+You need the store. Somewhere across the app, some other file also needs the store, and the usual
+fix is a module-level singleton that every test, every server request and every tab now shares.
+
+A scope is one running store, reached by holding its reference. That is the whole access story:
+there is no global lookup, no default-scope registry, and no string address masquerading as
+dependency injection. Hold the reference or you do not have the store — which is also what makes one
+scope per server request possible.
 
 ## Create one
 

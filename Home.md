@@ -1,5 +1,10 @@
-Eddy is small. Its state model is not. Read the page that owns the contract instead of collecting
-half-remembered fragments from examples.
+You are about to keep some state. You could reach for the store you already know, and then spend a
+week learning which of its rules are real.
+
+Eddy is small. Its state model is not, and that is the trade: the surface fits in an afternoon, the
+contracts underneath are exact and this wiki is where they are written down. Read the page that owns
+the contract you need. Collecting half-remembered fragments from examples is how the rules get
+learned twice.
 
 ## Start here
 

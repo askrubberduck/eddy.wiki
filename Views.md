@@ -1,5 +1,12 @@
-A view is derived state with an explicit input. `src/views.ts#resolveViews` owns resolution. It is not
-a selector re-run by every consumer, and it is not writable state wearing a decorative type.
+You have a cart total. You could recompute it in every component that shows it — and then you would
+be recomputing it in every component that shows it.
+
+A view is the other answer: derived state with an explicit input. Name what it reads, and it
+recomputes only when that input actually changes, keeping its previous reference when it does not.
+It is not a selector re-run by every consumer, and it is not writable state wearing a decorative
+type.
+
+Resolution lives in `src/views.ts#resolveViews`.
 
 ## Declare and define
 

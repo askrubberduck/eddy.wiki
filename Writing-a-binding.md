@@ -1,6 +1,11 @@
-A binding adapts `src/scope.ts#Scope` stable snapshots to a framework's external-store primitive. If
-the framework already has that primitive, use it. Reimplementing reactivity would add code and remove
-evidence.
+Your framework is not React and you want the same thing React gets. The temptation is to write a
+reactivity layer; the shorter answer is that your framework almost certainly already has one.
+
+A binding is an adapter, not a runtime. It takes the stable snapshots a scope already hands out and
+feeds them to whatever external-store primitive the framework provides. Reimplementing reactivity
+would add code and remove evidence.
+
+The surface being adapted is `src/scope.ts#Scope`.
 
 ## The seam
 
