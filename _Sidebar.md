@@ -1,6 +1,7 @@
 ### eddy
 
 [[Home]]
+
 [[Architecture]]
 
 **Core**
