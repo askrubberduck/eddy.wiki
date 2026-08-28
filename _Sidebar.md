@@ -1,5 +1,3 @@
-### eddy
-
 [[Home]]
 
 [[Architecture]]
