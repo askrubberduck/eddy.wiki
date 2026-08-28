@@ -208,8 +208,8 @@ name.
 ## Value contract
 
 View inputs and outputs must be supported state values. Typed arrays, promises, functions, URLs, and
-class instances are not clever memo inputs; they are unsupported. See [[Core/Equality-and-state-values]] for the exact
+class instances are not clever memo inputs; they are unsupported. See [[Equality-and-state-values]] for the exact
 rules and the development/production difference.
 
-See [[Architecture]] for where views run in a transaction and [[Integration/React]] for how React
+See [[Architecture]] for where views run in a transaction and [[React]] for how React
 spends the reference-stability guarantee.

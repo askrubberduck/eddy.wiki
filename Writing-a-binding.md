@@ -54,7 +54,7 @@ stage a rival election.
 
 The guarantee depends on application immutability. Development catches many mutations through
 freezing. Production does not, and collection internal slots cannot be frozen in either build. See
-[[Core/Equality-and-state-values]].
+[[Equality-and-state-values]].
 
 ## Notification timing
 
@@ -160,5 +160,5 @@ At minimum, test:
 An unexecuted binding sketch is not documentation for a supported integration. It is a note to the
 future, and the future already has enough notes.
 
-See [[Integration/React]] for the shipped implementation and [[Architecture]] for the queue it sits
+See [[React]] for the shipped implementation and [[Architecture]] for the queue it sits
 on.

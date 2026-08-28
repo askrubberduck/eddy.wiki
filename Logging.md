@@ -174,4 +174,4 @@ The action version counter is the one thing that remains realm-wide: it lives be
 That is stated rather than detected — a duplicate install is a dependency-tree problem, and a
 library that tried to police it would be guessing at which copy is the real one.
 
-See [[Core/Actions-and-commands]] for error ownership and [[Architecture]] for event positions.
+See [[Actions-and-commands]] for error ownership and [[Architecture]] for event positions.

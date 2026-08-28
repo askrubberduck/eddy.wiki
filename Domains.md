@@ -53,7 +53,7 @@ type Neighbours = UsesOf<'cart'>
 ```
 
 `Readable<'cart'>` is the flattened, shallow-readonly combination of written fields and views.
-Readonly is not a force field around nested arrays. [[Core/Equality-and-state-values]] owns the runtime state contract.
+Readonly is not a force field around nested arrays. [[Equality-and-state-values]] owns the runtime state contract.
 
 ## Implement it
 
@@ -317,5 +317,5 @@ The registry is program-wide:
 These are architectural limits, not missing convenience helpers. Namespace domain names when a
 shared program may contain third-party definitions.
 
-See [[Core/Actions-and-commands]] for action semantics, [[Core/Views]] for derivation, and
-[[Core/Scopes]] for instantiation.
+See [[Actions-and-commands]] for action semantics, [[Views]] for derivation, and
+[[Scopes]] for instantiation.

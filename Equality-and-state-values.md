@@ -144,4 +144,4 @@ A seed factory is still the way to give each scope its own graph without a clone
 If these rules are inconvenient, a custom external store may be the correct answer. Forcing an
 unsupported object through a cast merely schedules the argument with production.
 
-See [[Core/Views]] for memoisation and [[Architecture]] for the transaction that equality gates.
+See [[Views]] for memoisation and [[Architecture]] for the transaction that equality gates.
