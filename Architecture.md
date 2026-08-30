@@ -166,7 +166,7 @@ stateDiagram-v2
 The queue never awaits a handler. A handler may await `ctx.emit`; awaiting it inside the queue would
 deadlock the queue it needs.
 
-`latest: true` keeps one live invocation per command address. A newer call rejects the older promise
+`latest: true` keeps one live invocation per command address, and per instance on an instanced domain. A newer call rejects the older promise
 with `CommandAborted`, aborts its `ctx.signal`, and prevents its terminal action. Any earlier `called`
 stage has already happened and is not rolled back. Any external side effect the old handler already
 performed also remains in the universe. Pass the signal to cancellable work; wishful thinking is not

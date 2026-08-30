@@ -149,7 +149,10 @@ If a command needs start-time state, read and copy it before awaiting. Naming a 
 
 ## `latest`
 
-`latest: true` applies per scope and command address.
+`latest: true` applies per scope and command address — and on an instanced domain, per instance as
+well. Two instances running the same command are two subjects, so neither supersedes the other, and a
+call belonging to a replaced instance is never superseded by its successor's: they are different
+instances that happen to share a name.
 
 When a newer invocation arrives:
 
@@ -197,6 +200,9 @@ refresh: cmd(async () => api.refreshToken(), {
   join: true,
 })
 ```
+
+Joining is per instance too, for the same reason and one sharper: a joiner of a replaced instance's
+call would be handed a result whose fold is dropped, and told it succeeded while nothing was written.
 
 Five components hitting a 401 emit `auth.refresh` five times. A plain command runs five handlers;
 `latest` also runs five and rejects four callers while a valid token sits in the store they asked
