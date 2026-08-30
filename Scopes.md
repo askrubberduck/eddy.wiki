@@ -40,14 +40,23 @@ one also puts it in every diagnostic record. Labels are data when the applicatio
 type Scope<TNames extends DomainName> = {
   readonly name: string
   emit: Emit<TNames>
-  read<D extends TNames>(domain: D): Readable<D>
-  readServer<D extends TNames>(domain: D): Readable<D>
+  read<D extends TNames>(domain: D): ReadableOf<D>
+  readServer<D extends TNames>(domain: D): ReadableOf<D>
   getState(): Record<TNames, unknown>
-  getWrittenState(): { [D in TNames]: Partial<StateOf<D>> }
+  getWrittenState(): { [D in TNames]: WrittenOf<D> }
   on<A extends SubscribableIn<TNames> | '*'>(descriptor: A, handler: Observer<A, TNames>): () => void
   on<A extends SubscribableIn<TNames> | '*'>(descriptors: readonly A[], handler: Observer<A, TNames>): () => void
   subscribe(listener: () => void): () => void
   inspect(): ScopeReport
+  instance<D extends TNames>(
+    domain: D,
+    id: string,
+  ): {
+    readonly id: string
+    read(): Readable<D>
+    emit: Emit<TNames>
+    dispose(): void
+  }
   dispose(): void
 }
 
@@ -59,8 +68,10 @@ type Observer<A extends string, TNames extends DomainName> = (
 
 ### `read` and `getState`
 
-`read(domain)` returns that domain's written fields and views. `getState()` returns the root object
-keyed by hosted domain name.
+`read(domain)` returns that domain's written fields and views. For an instanced domain it returns the
+aggregate of live instances keyed by id; there is no single domain state to return. `getState()`
+returns the root object keyed by hosted domain name and contains that same aggregate. See
+[[React#instances]] for the complete instance contract.
 
 Both references remain stable until their relevant state changes. They are shallow-readonly in
 TypeScript and deep-frozen at development ingress where possible. Production returns live,
@@ -237,6 +248,8 @@ const scope = createScope({
 Preload follows these rules:
 
 - values are partial written state, merged over the domain seed;
+- an instanced domain instead takes an aggregate keyed by id; each value is partial written state
+  for one instance and is merged over a fresh instance seed;
 - view keys are rejected;
 - each supplied payload is copied at the top level; **what is nested beneath it becomes the store's,
   so do not retain or mutate a payload after handing it over**;
@@ -256,6 +269,20 @@ localStorage.setItem('store', JSON.stringify(scope.getWrittenState()))
 // later
 createScope({ domains, preloadedState: JSON.parse(localStorage.getItem('store')!) })
 ```
+
+For an instanced domain the round-trip shape is explicit:
+
+```ts
+preloadedState: {
+  upload: {
+    albumA: { files: 2 },
+    albumB: { progress: 50 },
+  },
+}
+```
+
+The top-level keys under `upload` are application-owned instance ids. A single instance state such
+as `upload: { files: 2 }` is not accepted: it would make `files` an id and `2` its state.
 
 `getWrittenState()` hands out a structural copy, so editing what you are about to serialize cannot
 reach committed state. The copy is eddy's own rather than `structuredClone`, which not every host

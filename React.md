@@ -167,13 +167,20 @@ function UploadDialog({ albumId }: { albumId: string }) {
 }
 ```
 
-Pass an id when something outside owns the identity — a row key, a server-issued token, and two
-mounts naming the same id share one instance deliberately. Omit it and the mount gets its own.
+Pass an id when something outside owns the identity — a row key or a server-issued token — and two
+mounts naming the same id share one instance deliberately. Omit it and the mount gets its own. An id
+is an opaque, non-empty application string, not a diagnostic key; it may be sensitive. Eddy uses it
+to address state but does not put it in metadata-only error reports, debug records, or orphan-fold
+causes. `__proto__` is excluded because the aggregate is plain state and that key cannot safely
+round-trip through ordinary object consumers.
 
 Properties:
 
 - state exists on the first render; the instance is seeded on first use;
-- unmount disposes the instance, and a sibling is untouched;
+- every handle is one lease. Two handles naming the same id share state, and disposing either one
+  leaves it alive until the last lease is disposed;
+- `useDomainInstance` holds one lease for each committed mount. Unmount releases it; changing the id
+  releases the old lease and acquires the new one;
 - the identity travels **on the action**, so a command's terminal stages fold back into the instance
   it was emitted from — there is no registry to register with and nothing to unregister;
 - `emit` keeps one identity for the life of the mount;
@@ -188,7 +195,24 @@ instanced domain needs no second seed and no second action map.
 
 An instanced domain may not declare views. A view derives from one readable state, and this has one
 per instance; derive in the reader, or hold the derived value in a domain that is not instanced.
-`scope.read` on an instanced domain answers with its live instances keyed by id.
+
+Domain-level reads always answer the aggregate of live instances:
+
+```ts
+scope.read('upload') // Readonly<Record<string, Readable<'upload'>>>
+useDomain('upload') // the same aggregate
+ctx.read('upload') // the same aggregate, including inside an upload command
+```
+
+`readServer`, `getState`, and `useDomainValue` follow the same rule. Only
+`scope.instance('upload', id).read()`, `useDomainInstance`, and a command's own `ctx.state` answer
+with one instance.
+
+Taking a handle directly through `scope.instance` publishes a newly created key immediately.
+React cannot notify external-store subscribers during render, so `useDomainInstance` prepares its
+first snapshot without changing the scope, then acquires and publishes the lease after commit.
+Aggregate subscribers therefore learn of the instance at commit, and a render React abandons never
+adds a live key.
 
 ## SSR and hydration
 

@@ -231,10 +231,14 @@ watch: {
 }
 ```
 
-**The context consults; it does not trigger.** A watcher runs only when _its own_ domain changed, so
-`ctx.read` answers with a neighbour's state at that moment. It does not make the watcher fire when
-the neighbour moves — for that, the domain must react to the action that moved it, with `on` or
-`effects`.
+**A declared neighbour moving re-runs the watcher.** The source is handed a reader, and a domain
+named in `uses` changing recomputes the source the same way the watcher's own domain changing does —
+without that, a source could read a neighbour and then never be re-read, which is most of the reason
+to give it a reader at all.
+
+The declaration is the bound: a domain you have not named in `uses` never triggers you, and the
+source recomputing is not the handler running — dedup still decides that, so a neighbour moving in a
+way that leaves your watched value equal costs one source read and nothing else.
 
 **A watcher that emits can cascade, and equality is not always the bound.** The handler is skipped
 when the watched value is unchanged, which stops the common loop. It does not stop a handler whose
@@ -243,7 +247,35 @@ ends it is the scope's cascade guard, which aborts the drain and reports a `Casc
 `causes` name the addresses in the loop. Emit the neighbour's action, or an action that does not move
 your own source.
 
-### `on` and `effects`
+#### The instance contract
+
+Three questions an instanced domain has to answer, because every one of them was found the hard way.
+
+**An instance id is application data.** The React page invites a row key or a server-issued token, so
+eddy treats an id as something it must never put anywhere a payload may not go: not in the failure
+reporter, not in the diagnostic record's fields, not in the text of a dropped-fold report. Those
+channels name the domain and the action; which instance it was is yours to find in your own logs. If
+you would not log the id yourself, eddy will not do it for you.
+
+**A read of an instanced domain answers with every instance, keyed by id.** `scope.read`,
+`readServer`, `getWrittenState`, `preloadedState` and React's `useDomain` all speak that shape, and
+the types say so — `ReadableOf` and `WrittenOf`. One instance is read through the handle that
+`scope.instance` returns, or through `useDomainInstance`, or inside a command through `ctx.state`.
+A preload is therefore instances keyed by id too: `{ draft: { 'row-1': { text: 'hi' } } }`, not
+`{ draft: { text: 'hi' } }` — the second used to typecheck and quietly created an instance called
+`text`.
+
+**The last holder disposes.** Two components naming the same id share one instance deliberately, so
+taking it counts a holder and disposing releases one; the state goes when the count reaches zero.
+Disposing the same handle twice releases once. This is what lets a shared row survive one of its two
+viewers unmounting — before it was counted, either unmount destroyed state the other was rendering.
+
+Taking an instance makes it readable during render and announces it from the mount effect, so a
+subscriber watching the whole domain learns of it without a component being updated mid-render —
+React refuses that, and doing it during render is how the warning appeared. Disposal announces too:
+that removes state a reader may be holding.
+
+## `on` and `effects`
 
 Both maps are keyed by reachable invocation or command-outcome addresses.
 
