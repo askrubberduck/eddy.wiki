@@ -1,21 +1,9 @@
-You have a scope and a component tree, and you would like the second to re-render when the first
-changes — without a context provider per domain, and without a selector that fires on every action
-in the store.
+`@askrubberduck/eddy/react` is the shipped binding. It requires React 18 and exports
+`createScopeHooks`, `shallowEqual`, and `type ScopeHooks`.
 
-`@askrubberduck/eddy/react` is the shipped binding. Hooks are built from a scope rather than
-imported loose, so they only accept domains that scope actually hosts and a typo is a compile error
-instead of an undefined at runtime.
-
-It starts at `src/react.ts#createScopeHooks`, requires React 18, and exports:
-
-```ts
-createScopeHooks
-shallowEqual
-type ScopeHooks
-```
-
-There are no free `useDomain` or `useEmit` exports. Hooks come from a scope factory because the scope,
-not the global type registry, knows which domains it actually hosts.
+Hooks come from a scope factory, not from free imports, because the scope — not the global type
+registry — knows which domains it actually hosts. A typo is then a compile error instead of an
+`undefined` at runtime.
 
 ## Create hooks
 
@@ -24,21 +12,14 @@ import { createScope } from '@askrubberduck/eddy'
 import { createScopeHooks } from '@askrubberduck/eddy/react'
 import { cart, session } from './domains'
 
-export const appScope = createScope({
-  name: 'app',
-  domains: [cart, session],
-})
+export const appScope = createScope({ name: 'app', domains: [cart, session] })
 
 export const { ScopeProvider, useScope, useDomain, useDomainValue, useEmit } = createScopeHooks(appScope)
 ```
 
-The factory captures two things:
-
-- the hosted domain-name union, so unhosted reads and emits fail at compile time;
-- a React context whose default value is `appScope`.
-
-A single-scope application needs no provider. A subtree using another scope with the same hosted
-domain set does:
+The factory captures the hosted domain-name union and a React context defaulting to `appScope`. A
+single-scope application needs no provider. A subtree using another scope with the same hosted domain
+set does:
 
 ```tsx
 <ScopeProvider scope={previewScope}>
@@ -46,21 +27,10 @@ domain set does:
 </ScopeProvider>
 ```
 
-A different domain set needs a different hook factory. Widening the provider type to accept anything
-would remove the reason the factory exists.
+A different domain set needs a different factory. Widening the provider type to accept anything would
+remove the reason the factory exists.
 
-## Hooks
-
-### `useScope`
-
-```ts
-const scope = useScope()
-```
-
-Returns the current provider scope or the factory scope. Use it when a component needs `on`,
-`subscribe`, `name`, or another scope method. `useEmit` is clearer when emission is the only need.
-
-### `useDomain`
+## `useDomain`
 
 ```tsx
 function CartSummary() {
@@ -73,64 +43,47 @@ function CartSummary() {
 }
 ```
 
-Returns the whole readable domain: written fields and views. It re-renders when that domain's object
+Returns the whole readable domain, written fields and views, and re-renders when that domain's object
 identity changes. Scope subscriptions are broad, but `useSyncExternalStore` ignores notifications
 whose snapshot reference is unchanged, so another domain moving does not re-render this component.
+This rides directly on the reference-stability contract in [[Domains]] — there is no second memo
+wrapped around `scope.read`.
 
-This relies directly on the core reference-stability contract in [[Views]]. There is no second
-memo wrapped around `scope.read`.
-
-### `useDomainValue`
+## `useDomainValue`
 
 ```tsx
 const total = useDomainValue('cart', state => state.total)
 const summary = useDomainValue('cart', state => ({ count: state.itemCount, total: state.total }))
 ```
 
-Signature:
+Signature: `useDomainValue(domain, selector, isEqual = shallowEqual)`.
 
-```ts
-useDomainValue(domain, selector, (isEqual = shallowEqual))
-```
-
-The hook caches the source state reference, selector identity, comparator identity, and selected
-value. When recomputation produces an equal result, it returns the previous result reference so
+The hook caches the source state reference, selector identity, comparator identity and selected value.
+When recomputation produces an equal result it returns the previous reference, so
 `useSyncExternalStore` sees a stable snapshot.
 
-Selector identity matters because selectors close over props:
+**Selector identity matters, because selectors close over props:**
 
 ```tsx
 const item = useDomainValue('cart', state => state.items.find(item => item.id === id))
 ```
 
-When `id` changes, the inline selector changes and is run against the current state even if the store
-did not move. Memoising only by state would return the old item—a tiny optimisation with the charming
-property of being wrong.
+When `id` changes the inline selector changes and runs against current state even if the store did
+not move. Memoising only by state would return the old item — a tiny optimisation with the charming
+property of being wrong. It is also what stops a render React discarded from handing its result to
+the one that commits.
 
-The cached value is reused **only when the selector and the comparator are both the same functions
-as last time**. An inline selector is a new function on every render, so it recomputes rather than
-reusing a value some other identity produced — which is also what stops a render React discarded
-handing its result to the one that commits. The same is true of an inline comparator, since the
-comparator is part of the same identity.
+The consequence: an inline selector returning a fresh object is not reference-stable across renders.
+Where that matters, make the identity stable with `useCallback`, or define the selector outside the
+component.
 
-The consequence is that an inline selector returning a fresh object is not reference-stable across
-renders. Where that matters, make the identity stable:
-
-```tsx
-const summarise = useCallback((state: CartState) => ({ total: state.subtotal }), [])
-const summary = useDomainValue('cart', summarise)
-```
-
-A selector defined outside the component is already stable and needs nothing.
-
-`shallowEqual` uses `Object.is` for identity and primitives. It compares plain objects and arrays by
-their own enumerable string and symbol keys, one level deep, and compares array `length` as well —
+`shallowEqual` uses `Object.is` for identity and primitives, compares plain objects and arrays by
+their own enumerable string and symbol keys one level deep, and compares array `length` as well —
 holes are not enumerable, so `[1]` and `[1, <hole>]` present the same keys and are separated only by
-length. Distinct `Date`, `Map`, `Set`, `RegExp`,
-class, and other non-plain instances are unequal. Supply a comparator when the selected value needs a
-different rule.
+length. Non-plain instances are unequal. Supply a comparator when the selected value needs another
+rule.
 
-### `useEmit`
+## `useEmit`
 
 ```tsx
 function ClearCart() {
@@ -139,85 +92,62 @@ function ClearCart() {
 }
 ```
 
-Returns the active scope's stable `emit` function, narrowed to hosted domains.
-
-Commands return rejecting promises. If a component needs the error, catch it. If a command stage
-already records the error in state, still attach a rejection handler so the host does not receive an
-unhandled rejection:
+Returns the active scope's stable `emit`, narrowed to hosted domains. Commands return rejecting
+promises: attach a handler even when a stage already records the error in state, or the host receives
+an unhandled rejection.
 
 ```tsx
-onClick={() => {
-  void emit('cart.checkout').catch(error => report(error))
-}}
+onClick={() => void emit('cart.checkout').catch(report)}
 ```
 
 `void` silences a lint rule. It does not settle a promise.
 
+`useScope()` returns the current provider scope, for a component that needs `on`, `subscribe` or
+`name`.
+
 ## Instances
 
-A domain declared `instanced: true` is held once per instance rather than once per scope. Its
-`state` is what **one** instance holds; the scope keeps as many as are live. `useDomainInstance`
-takes one, owned by the mount:
+A domain declared `instanced: true` is held once per instance. `useDomainInstance` takes one, owned by
+the mount:
 
 ```tsx
 function UploadDialog({ albumId }: { albumId: string }) {
   const [upload, emit] = useDomainInstance('upload', albumId)
-
   return <button onClick={() => void emit('upload.start').catch(report)}>Upload {upload.files}</button>
 }
 ```
 
-Pass an id when something outside owns the identity — a row key or a server-issued token — and two
-mounts naming the same id share one instance deliberately. Omit it and the mount gets its own. An id
-is an opaque, non-empty application string, not a diagnostic key; it may be sensitive. Eddy uses it
-to address state but does not put it in metadata-only error reports, debug records, or orphan-fold
-causes. `__proto__` is excluded because the aggregate is plain state and that key cannot safely
-round-trip through ordinary object consumers.
+Pass an id when something outside owns the identity — a row key, a server-issued token — and two
+mounts naming it share one instance deliberately. Omit it and the mount gets its own. An id is an
+opaque, non-empty application string and may be sensitive; eddy addresses state with it and never puts
+it in a diagnostic record. `__proto__` is excluded, because the aggregate is plain state.
 
-Properties:
+- State exists on the first render; the instance is seeded on first use.
+- Every handle is one lease. Two handles on one id share state, and the last one out disposes it.
+- Unmount releases the lease; changing the id releases the old and acquires the new.
+- `emit` keeps one identity for the life of the mount.
+- A command in flight when the instance is disposed still settles its caller's promise with the
+  handler's real outcome. Only the fold is dropped, and the drop is reported once.
 
-- state exists on the first render; the instance is seeded on first use;
-- every handle is one lease. Two handles naming the same id share state, and disposing either one
-  leaves it alive until the last lease is disposed;
-- `useDomainInstance` holds one lease for each committed mount. Unmount releases it; changing the id
-  releases the old lease and acquires the new one;
-- the identity travels **on the action**, so a command's terminal stages fold back into the instance
-  it was emitted from — there is no registry to register with and nothing to unregister;
-- `emit` keeps one identity for the life of the mount;
-- a command already in flight when the instance is disposed still settles its caller's promise with
-  the handler's real outcome. Only the fold is dropped, and the drop is reported once.
+**The instance lives in the scope the provider supplies, not a private one.** So it declares `uses`,
+reads its neighbours, folds in the same transaction as every other domain, and survives being hidden
+and shown again.
 
-**The instance lives in the scope the provider supplies, not a private one.** That is the point, and
-it is what the previous `useLocalDomain` could not do: an instanced domain declares `uses` and reads
-its neighbours, folds in the same transaction as every other domain, and survives being hidden and
-shown again. Shared state is a separate domain — the unit this library already has for it — so an
-instanced domain needs no second seed and no second action map.
+Domain-level reads always answer the aggregate — `scope.read('upload')`, `useDomain('upload')`,
+`ctx.read('upload')`, `readServer`, `getState`, `useDomainValue`. Only `scope.instance(…).read()`,
+`useDomainInstance`, and a command's own `ctx.state` answer with one instance.
 
-An instanced domain may not declare views. A view derives from one readable state, and this has one
-per instance; derive in the reader, or hold the derived value in a domain that is not instanced.
-
-Domain-level reads always answer the aggregate of live instances:
-
-```ts
-scope.read('upload') // Readonly<Record<string, Readable<'upload'>>>
-useDomain('upload') // the same aggregate
-ctx.read('upload') // the same aggregate, including inside an upload command
-```
-
-`readServer`, `getState`, and `useDomainValue` follow the same rule. Only
-`scope.instance('upload', id).read()`, `useDomainInstance`, and a command's own `ctx.state` answer
-with one instance.
-
-Taking a handle directly through `scope.instance` publishes a newly created key immediately.
 React cannot notify external-store subscribers during render, so `useDomainInstance` prepares its
 first snapshot without changing the scope, then acquires and publishes the lease after commit.
-Aggregate subscribers therefore learn of the instance at commit, and a render React abandons never
-adds a live key.
+Aggregate subscribers learn of the instance at commit, and a render React abandons never adds a live
+key. Taking a handle directly through `scope.instance` publishes immediately.
+
+See [[Domains#instanced-domains]] for the declaration side.
 
 ## SSR and hydration
 
-Use one scope per request, pass it through `ScopeProvider`, serialize written state, and construct the
-client scope with that payload as `preloadedState`.
+One scope per request, passed through `ScopeProvider`; serialize written state; construct the client
+scope with that payload as `preloadedState`.
 
 ```tsx
 // server
@@ -229,11 +159,6 @@ const html = renderToString(
     <App />
   </ScopeProvider>,
 )
-
-const payload = {
-  cart: { items: requestScope.read('cart').items },
-  session: { userId: requestScope.read('session').userId },
-}
 ```
 
 ```tsx
@@ -255,35 +180,73 @@ hydrateRoot(
 Both providers are required. The factory scope is a valid fallback, so React cannot detect that a
 request scope was created and then left beside the tree like an unused fire extinguisher.
 
-On the client, `serverRender: 'hydrate'` captures the initial assembled state for `readServer`. React
-uses it as `getServerSnapshot` during hydration while `read` remains free to advance. This prevents a
-store update during hydration from making React compare the server DOM with a state the server never
-rendered.
+`serverRender: 'hydrate'` captures the initial assembled state for `readServer`, which React uses as
+`getServerSnapshot` while `read` stays free to advance. **`preloadedState` alone does not do this and
+must not:** seeding a cart from `localStorage` is not a server render. Omitting the declaration while
+hydrating produces recoverable hydration errors and a replaced server DOM.
 
-**`preloadedState` alone does not do this**, and must not: seeding a cart from `localStorage` is not
-a server render, and pinning `readServer` for it hands React a baseline nothing produced. Declaring
-`'hydrate'` is what pins. Omitting it while hydrating is the mismatch this section exists to prevent
-— run without it, the same payload produced two recoverable hydration errors and replaced the server
-DOM instead of adopting it.
+Serialize written fields only; views recompute. Validate and safely embed the payload — binding code
+does not sanitize a script tag on the application's behalf.
 
-Serialize written fields only. Views recompute. Validate and safely embed the payload; React binding
-code does not sanitize a script tag on the application's behalf.
-
-## Notification behaviour
-
-- `useDomain` re-renders on a changed domain snapshot.
-- `useDomainValue` re-renders on a changed selected value under its comparator.
-- One command can cause separate invocation and outcome notifications.
-- React may batch renders according to its own scheduler; eddy has no batching API.
-- Selector and comparator functions run during render through `getSnapshot`; keep them pure.
-
-## Ownership rules
+## Ownership
 
 - Dispose scopes created for a bounded subtree or request.
 - Do not dispose a module-level application scope while components still use its hooks.
 - A provider scope must host the same domain set as the factory type.
 - Do not mutate values returned by hooks. Development freezing is a diagnostic, not an API.
 - Handle command promises.
+- Selector and comparator functions run during render through `getSnapshot`. Keep them pure.
 
-The runnable component examples are in
+Runnable components are in
 [examples/shop/ui.tsx](https://github.com/askrubberduck/eddy/blob/main/examples/shop/ui.tsx).
+
+## Another framework
+
+A binding is an adapter, not a runtime. Your framework almost certainly already has a reactivity
+layer; reimplementing one would add code and remove evidence. Three calls are the whole seam:
+
+```ts
+function connect(scope, domain, publish) {
+  let current = scope.read(domain)
+
+  return scope.subscribe(() => {
+    const next = scope.read(domain)
+    if (next !== current) {
+      current = next
+      publish(next)
+    }
+  })
+}
+```
+
+Subscribe once, re-read after notification, publish only when the reference changed. The subscription
+is scope-wide and carries no payload, so one `===` decides whether the binding cares.
+
+Publish the readable object; do not clone it and do not wrap it in deep mutable reactivity. Cloning
+destroys the identity signal and pays a traversal on every update, and a deep reactive proxy can write
+into nested live state in production. The core owns change detection; a binding should not stage a
+rival election.
+
+Map both snapshots where the framework distinguishes them:
+
+```ts
+getSnapshot: () => scope.read(domain)
+getServerSnapshot: () => scope.readServer(domain)
+```
+
+A selector helper needs to cache four things — source state reference, selector identity, comparator
+identity, selected value — and return the previous result when a new one compares equal. Use the
+framework's own memo primitive where it already provides those semantics.
+
+Expose the scope's `emit` directly; it is stable and already narrowed. Do not convert its promise to
+fire-and-forget by default: a binding should not silently consume application failures to make event
+handlers prettier.
+
+Unsubscribe when the framework owner dies. Dispose the scope only when the binding created and solely
+owns it — a per-component or per-request scope, never a module application scope.
+
+Before calling it done, prove: initial render, state-changing and no-op actions, unrelated-domain
+notification, selector result identity, a changed selector with unchanged store state, cleanup and
+command cancellation, two simultaneous scopes, and SSR plus hydration with a pre-commit update. An
+unexecuted binding sketch is not documentation. It is a note to the future, and the future already
+has enough notes.

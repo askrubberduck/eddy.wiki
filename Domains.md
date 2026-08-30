@@ -1,28 +1,14 @@
-You want a cart. You write a module, give it some state, export a few functions — and now every test
-in the suite shares that cart, and one of them is failing because another one bought a mug.
-
-A domain is the other answer: a reusable blueprint that owns a contract and an implementation and no
-state at all. The state belongs to whichever scope hosts it, so two scopes are two carts. Confusing
-the blueprint with the store is how module singletons become accidental databases.
-
-Blueprints are built by `src/domain.ts#defineDomain`.
+A domain is a blueprint: a contract, an implementation, and no state at all. The state belongs to
+whichever scope hosts it, so two scopes are two carts. Confusing the blueprint with the store is how
+module singletons become accidental databases.
 
 ## Declare the contract
 
 ```ts
 import type { Cmd, DomainType, Reduce } from '@askrubberduck/eddy'
 
-type CartState = {
-  items: Item[]
-  pending: boolean
-  error: string | null
-}
-
-type CartViews = {
-  subtotal: number
-  total: number
-}
-
+type CartState = { items: Item[]; pending: boolean; error: string | null }
+type CartViews = { subtotal: number; total: number }
 type CartActions = {
   add: Cmd<{ sku: string; qty: number }, Item>
   clear: Reduce
@@ -47,18 +33,13 @@ declare module '@askrubberduck/eddy' {
 The `Domains` augmentation is the type registry. It drives addresses, inputs, results, readable
 state, `ctx.read`, `ctx.emit`, `on`, and `effects`. No value import between domains is required.
 
-Useful projections are exported when generic code needs them:
+Three projections are exported for generic code: `StateOf<'cart'>`, `ViewsOf<'cart'>`, and
+`Readable<'cart'>` — the flattened, shallow-readonly combination of the first two. Readonly is not a
+force field around nested arrays; [[State]] owns the runtime contract.
 
-```ts
-type Written = StateOf<'cart'>
-type Derived = ViewsOf<'cart'>
-type ReadByConsumers = Readable<'cart'>
-type Actions = ActionsOf<'cart'>
-type Neighbours = UsesOf<'cart'>
-```
-
-`Readable<'cart'>` is the flattened, shallow-readonly combination of written fields and views.
-Readonly is not a force field around nested arrays. [[Equality-and-state-values]] owns the runtime state contract.
+The registry is program-wide. A domain name must be unique across every augmentation compiled
+together, so two applications in one workspace cannot both own a `session` domain with different
+shapes. Namespace the names when a shared program may contain third-party definitions.
 
 ## Implement it
 
@@ -83,10 +64,6 @@ export const cart = defineDomain('cart', ['session'], {
       state => state.items,
       items => items.reduce((sum, item) => sum + item.price * item.qty, 0),
     ),
-    total: view(
-      state => state.subtotal,
-      subtotal => subtotal * 1.2,
-    ),
   },
 
   watch: {
@@ -96,91 +73,141 @@ export const cart = defineDomain('cart', ['session'], {
     ),
   },
 
-  on: {
-    'session.signOut': reduce({ items: [], error: null }),
-  },
-
-  effects: {
-    'session.signIn.done': effect(action => audit(action.result.id)),
-  },
+  on: { 'session.signOut': reduce({ items: [], error: null }) },
+  effects: { 'session.signIn.done': effect(action => audit(action.result.id)) },
 })
 ```
 
 `defineDomain(name, uses, options)` takes no explicit type arguments. The literal name resolves the
 registry entry; the registry entry checks the implementation.
 
-## Options
+| Option    | Required                  | Contract                                     |
+| --------- | ------------------------- | -------------------------------------------- |
+| `state`   | yes                       | Written-state value or factory               |
+| `actions` | yes                       | Every registered action, wrapped as declared |
+| `views`   | when views are registered | Every registered view, wrapped with `view`   |
+| `watch`   | no                        | Named value watchers                         |
+| `on`      | no                        | Reducers for reachable addresses             |
+| `effects` | no                        | Side effects for reachable addresses         |
 
-| Option    | Required                  | Contract                                                            |
-| --------- | ------------------------- | ------------------------------------------------------------------- |
-| `state`   | yes                       | Written-state value or factory                                      |
-| `actions` | yes                       | Every registered action, wrapped with `cmd` or `reduce` as declared |
-| `views`   | when views are registered | Every registered view, wrapped with `view`                          |
-| `watch`   | no                        | Named value watchers for this domain                                |
-| `on`      | no                        | Reducers for reachable action addresses                             |
-| `effects` | no                        | Side effects for reachable action addresses                         |
+## `state`
 
-### `uses`
+**Use a factory.** Both forms are copied at the top level only, so `state: { items: [] }` hands every
+scope the same `items` array. A factory runs per scope; build nested values inside it. Returning a
+module constant still shares that constant — the name was a warning.
 
-The second argument names every neighbour available to `ctx.read`, `ctx.emit`, `on`, and `effects`.
-The domain itself is always reachable and is not listed. Use `[]` for a self-contained domain.
+Seeds hold written fields only. A view key is rejected when the scope is created.
 
-`createScope` refuses to host a domain without every declared neighbour. This is deliberately strict:
-one declaration governs all possible commands and reactions in the domain, so the scope cannot prove
-that today's particular code path will avoid the missing wire.
+## `uses`
 
-The fourth `DomainType` parameter and the `defineDomain` tuple must agree. TypeScript checks the
-former wherever reachability is resolved from the registry and the latter at the implementation.
+The second argument names every neighbour reachable through `ctx.read`, `ctx.emit`, `on`, and
+`effects`. The domain itself is always reachable. Use `[]` for a self-contained domain.
 
-**It is a runtime contract as well, enforced quietly.** TypeScript is where a violation fails
-loudly; off the typed path — a cast, a JavaScript caller, a definition built from data — the runtime
-holds the line without throwing:
+`createScope` refuses to host a domain whose declared neighbours are not also hosted. One declaration
+governs every code path in the domain, so the scope cannot prove today's path avoids the missing wire.
 
-| Off the typed path                                          | What happens                                                           |
-| ----------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `ctx.emit` into a hosted domain the caller does not declare | Refused: the returned promise rejects, naming the missing `uses` entry |
-| `ctx.read` of a hosted domain the caller does not declare   | **Answers**, and logs the violation                                    |
-| An `on` or `effects` address this scope cannot resolve      | That wire is dropped at construction and logged; the scope builds      |
-| A `preloadedState` key naming no hosted domain              | Ignored as before, and now logged                                      |
+TypeScript is where a violation fails loudly. Off the typed path — a cast, a JavaScript caller, a
+definition built from data — the runtime holds the line without throwing:
 
-`read` is the exception on purpose. Its type says the state is there, so the only refusal available
-is an `undefined` the signature denies — invisible to a TypeScript caller and a lie to a JavaScript
-one. The read answers and the violation goes on the record instead.
+| Off the typed path                                 | What happens                              |
+| -------------------------------------------------- | ----------------------------------------- |
+| `ctx.emit` into an undeclared hosted domain        | Promise rejects, naming the missing entry |
+| `ctx.read` of an undeclared hosted domain          | **Answers**, and logs the violation       |
+| An `on`/`effects` address the scope cannot resolve | Wire dropped at construction and logged   |
+| A `preloadedState` key naming no hosted domain     | Ignored, and logged                       |
 
-None of this makes `uses` an authorization boundary. Same-realm code holding the scope reaches
-everything it hosts; `uses` narrows types, states hosting prerequisites, and now leaves a trail.
+`read` is the exception on purpose: its type says the state is there, so the only refusal available
+is an `undefined` the signature denies. It answers, and the violation goes on the record instead.
 
-### `state`
+`uses` is not an authorization boundary. Same-realm code holding the scope reaches everything it
+hosts; `uses` narrows types, states hosting prerequisites, and leaves a trail.
 
-Both forms create isolated top-level state:
+## Views
+
+A view is derived state with an explicit input: name what it reads, and it recomputes only when that
+input changes, keeping its previous reference when it does not.
 
 ```ts
-state: {
-  items: []
+views: {
+  subtotal: view(
+    state => state.items,
+    items => items.reduce((sum, item) => sum + item.price * item.qty, 0),
+  ),
+  tax: view(
+    state => ({ subtotal: state.subtotal, rate: state.taxRate }),
+    ({ subtotal, rate }) => subtotal * rate,
+  ),
 }
-state: () => ({ items: [] })
 ```
 
-- Both seed forms are copied at the **top level only**, per scope. A value seed's nested values are
-  shared between scopes exactly as a factory's are: writing `state: { items: [] }` gives every scope
-  the same `items` array.
-- A factory seed is called for every scope, then shallow-copied. Build nested values inside the
-  factory. Returning `SHARED_ITEMS` still shares `SHARED_ITEMS`; the name was a warning.
-- Seeds contain written fields only. A view key is rejected when the scope is created.
+Readers get one object. `scope.read('cart').items` is written, `.subtotal` is derived, and a reader
+should not need a family history before using a number.
 
-**Use a factory for non-trivial state.** That has always been the advice and it is now the rule: a
-value seed carries no deeper isolation than a factory does. In a development build the fold freezes
-what it commits, so a shared nested seed value is caught the first time something writes to it; a
-production build neither copies nor freezes it.
+Views resolve through a read-only lens over written state and other views, so reading another view
+resolves it recursively — dependencies are lazy and branch-sensitive with no second graph to
+maintain. For each view, per pass: run the selector, compare its result with the cached input, return
+the cached value if equal, otherwise run the transform and keep the old reference if the new result
+is deeply equal.
 
-### `watch`
+**Select the smallest honest input.** Selecting the whole state makes every unrelated change eligible
+to recompute. Memoisation cannot rescue an input contract that declares everything relevant.
 
-A watcher selects one supported state value. Its initial value is captured when the scope is built.
-The source runs again after a dispatch moves **this domain or any neighbour it declares in `uses`**;
-the handler runs only when deep equality reports a change.
+**Do not spread the lens.** Lens enumeration includes view keys, including the one being resolved, so
+`{ ...state }` can create a self-dependency and correctly fail as a cycle. Name the fields. Brevity
+is not improved by making the dependency graph implicit and explosive.
 
-The source receives a reader for those neighbours as its second argument, so a watcher can select
-across domains — including one that reads no field of its own:
+A cycle fails at scope creation, or at the fold that first exposes a conditional one:
+
+```text
+Unable to resolve view 'cart.a': it depends on itself, through [a -> b]
+```
+
+There is no cycle-breaking priority. A derivation that depends on itself is not waiting for a better
+algorithm.
+
+### Reference stability
+
+> `scope.read(domain)` keeps the same object reference until that domain changes, and a view keeps
+> its previous value reference while its input or computed value remains equal.
+
+That single contract buys: no-op folds notify nobody, skipped views do not run transforms, a fresh
+but equal result does not churn consumers, and React can hand `scope.read(domain)` straight to
+`useSyncExternalStore`.
+
+Deep equality costs what the selected structure costs. A view over fifty thousand rows asks eddy to
+compare fifty thousand rows. The computer will comply without admiring the architecture.
+
+### Lens rules
+
+The lens is an ordinary object with one accessor per view key — not a proxy — so `in`, `Object.keys`,
+descriptors and spread all answer from the language and agree with each other. `Object.keys` names
+keys without resolving them; `Object.entries`, spread and `JSON.stringify` read each value and may
+resolve views or discover a cycle.
+
+Development refuses writes to it, including `delete`, redefinition and a prototype swap. Production
+runs none of that, and a write lands on a copy shared with later selectors in the same pass.
+**Selector purity is a contract, not a boundary.** The freeze catches nested writes on every fold
+after the first; the first resolution happens before it.
+
+A selector may return the lens whole — `view(state => state, …)` — and receives written state plus
+every sibling view that is not itself a whole-state selector. Returning it _inside_ a container is
+refused, in development only, and the refusal names the path.
+
+### View keys belong to views
+
+Seeds, preloaded state, and stage output may not write a view key. All three refusals run in every
+build. The readable object is assembled as `{ ...written, ...viewValues }`, so derived values win the
+final collision — defence, not permission to smuggle a second value under one name.
+
+A view runs inside the fold transaction. If it throws, that action publishes nothing; see
+[[Dispatch]] for where the error surfaces.
+
+## `watch`
+
+A watcher selects one supported state value. The source re-runs after a dispatch moves **this domain
+or any neighbour declared in `uses`**; the handler runs only when deep equality reports a change.
+
+The source receives a reader for those neighbours, so a watcher can select across domains:
 
 ```ts
 watch: {
@@ -191,106 +218,45 @@ watch: {
 }
 ```
 
-`uses` is the whole declaration; there is no separate dependency list to keep in step. This
-over-triggers on purpose — any declared neighbour moving re-reads the source — and the equality
-check is what decides whether the handler runs. A domain that declares many neighbours re-reads its
-sources often; keep a source cheap, which it should be anyway.
+`uses` is the whole trigger set — there is no second dependency list to keep in step. It over-triggers
+by design; the equality check decides whether the handler runs. Keep sources cheap.
+
+A handler may return a teardown:
 
 ```ts
-watch: {
-  polling: watch(
-    state => state.accountId,
-    accountId => {
-      const timer = setInterval(() => refresh(accountId), 30_000)
-      return () => clearInterval(timer)
-    },
-  ),
-}
+polling: watch(
+  state => state.accountId,
+  accountId => {
+    const timer = setInterval(() => refresh(accountId), 30_000)
+    return () => clearInterval(timer)
+  },
+)
 ```
 
-A synchronous teardown runs before the watcher's next handler and during scope disposal. A returned
-promise is treated as async handler work, not as a teardown. Throws and rejected promises go to
-the scope's `onUnhandledError`; they do not reject the action that already committed.
+A synchronous teardown runs before the next handler and during disposal. A returned promise is async
+handler work, not a teardown. Throws and rejections reach `onUnhandledError`; they do not reject the
+action that already committed.
 
-Watchers run after subscribers and before effects. An action emitted by a watcher is queued, so all
-watchers in the current pass observe the same committed state.
+Watchers run after subscribers and before effects. An action a watcher emits is queued, so every
+watcher in the pass observes the same committed state.
 
-The handler's third argument is the same `{ read, emit }` context an effect receives, under the same
-`uses` rules:
-
-```ts
-watch: {
-  restricted: watch(
-    state => state.balance,
-    (balance, _previous, ctx) => {
-      if (balance < 0 && ctx.read('session').userId) {
-        void ctx.emit('cart.clear')
-      }
-    },
-  ),
-}
-```
-
-**A declared neighbour moving re-runs the watcher.** The source is handed a reader, and a domain
-named in `uses` changing recomputes the source the same way the watcher's own domain changing does —
-without that, a source could read a neighbour and then never be re-read, which is most of the reason
-to give it a reader at all.
-
-The declaration is the bound: a domain you have not named in `uses` never triggers you, and the
-source recomputing is not the handler running — dedup still decides that, so a neighbour moving in a
-way that leaves your watched value equal costs one source read and nothing else.
-
-**A watcher that emits can cascade, and equality is not always the bound.** The handler is skipped
-when the watched value is unchanged, which stops the common loop. It does not stop a handler whose
-emitted action moves the value it watches: that fires again on every fold, and the only thing that
-ends it is the scope's cascade guard, which aborts the drain and reports a `CascadeAborted` whose
-`causes` name the addresses in the loop. Emit the neighbour's action, or an action that does not move
-your own source.
-
-#### The instance contract
-
-Three questions an instanced domain has to answer, because every one of them was found the hard way.
-
-**An instance id is application data.** The React page invites a row key or a server-issued token, so
-eddy treats an id as something it must never put anywhere a payload may not go: not in the failure
-reporter, not in the diagnostic record's fields, not in the text of a dropped-fold report. Those
-channels name the domain and the action; which instance it was is yours to find in your own logs. If
-you would not log the id yourself, eddy will not do it for you.
-
-**A read of an instanced domain answers with every instance, keyed by id.** `scope.read`,
-`readServer`, `getWrittenState`, `preloadedState` and React's `useDomain` all speak that shape, and
-the types say so — `ReadableOf` and `WrittenOf`. One instance is read through the handle that
-`scope.instance` returns, or through `useDomainInstance`, or inside a command through `ctx.state`.
-A preload is therefore instances keyed by id too: `{ draft: { 'row-1': { text: 'hi' } } }`, not
-`{ draft: { text: 'hi' } }` — the second used to typecheck and quietly created an instance called
-`text`.
-
-**The last holder disposes.** Two components naming the same id share one instance deliberately, so
-taking it counts a holder and disposing releases one; the state goes when the count reaches zero.
-Disposing the same handle twice releases once. This is what lets a shared row survive one of its two
-viewers unmounting — before it was counted, either unmount destroyed state the other was rendering.
-
-Taking an instance makes it readable during render and announces it from the mount effect, so a
-subscriber watching the whole domain learns of it without a component being updated mid-render —
-React refuses that, and doing it during render is how the warning appeared. Disposal announces too:
-that removes state a reader may be holding.
+**A watcher that emits can cascade, and equality is not always the bound.** Skipping the handler on an
+unchanged value stops the common loop. It does not stop a handler whose emitted action moves the value
+it watches: that fires on every fold until the cascade guard aborts the drain. Emit the neighbour's
+action, or one that does not move your own source.
 
 ## `on` and `effects`
 
 Both maps are keyed by reachable invocation or command-outcome addresses.
 
-- Every declaration map is read by own enumerable string keys only. A symbol key, a non-enumerable
-  property, or an entry inherited from a prototype is refused where it is written, because the
-  runtime would store it and never reach it.
 - `on` uses `reduce` and writes this domain's state. Its handler receives the action the address
-  names, so a `.done` address carries `result` and a `.failed` address carries `error` — the same
-  shape `effects` sees.
-- `effects` uses `effect` and writes no state.
-- The same address may appear in both.
-- A domain may name its own address. Its declared action stage runs first, then its `on` reducer.
+  names, so a `.done` address carries `result` and a `.failed` address carries `error`.
+- `effects` uses `effect` and writes nothing.
+- The same address may appear in both. A domain may name its own address: its action stage runs
+  first, then its `on` reducer.
 
-Effects receive the typed action **and a context** — `ctx.read` and `ctx.emit`, subject to the same
-`uses` rules as everywhere else:
+Effects receive the typed action and a context — `ctx.read` and `ctx.emit`, under the same `uses`
+rules:
 
 ```ts
 effects: {
@@ -300,59 +266,55 @@ effects: {
 }
 ```
 
-It is deliberately not the command context. An effect reacts to somebody else's action, so it has
-no invocation of its own: no stages, no supersession, no `signal`, no `version`. Those belong to a
-command, which is a thing you call; an effect is a thing that happens.
+Not the command context. An effect reacts to somebody else's action, so it has no invocation of its
+own: no stages, no supersession, no `signal`, no `version`. Those belong to a command, which is a
+thing you call; an effect is a thing that happens.
 
-This is why closing over a scope reference is no longer the answer for a reaction that needs to
-dispatch. Reach for the context; keep module-level scope references for adapters to external
-services, where the lifetime is genuinely the module's.
+Reach for the context rather than closing over a scope reference. Keep module-level scope references
+for adapters to external services, where the lifetime is genuinely the module's.
+
+## Instanced domains
+
+`instanced: true` holds the domain once per instance rather than once per scope. `state` is what one
+instance holds; the scope keeps as many as are live. Everything else is declared exactly as usual and
+folds against one instance's state. Shared state is a separate domain — the unit this library already
+has for it — so nothing here needs a second seed or a second action map.
+
+Three rules, each found the hard way:
+
+**An instance id is application data.** Ids are row keys and server-issued tokens, so eddy never puts
+one in a failure report, a diagnostic record, or a dropped-fold message. Those name the domain and
+the action; which instance it was is yours to find in your own logs.
+
+**A read of an instanced domain answers with every instance, keyed by id.** `scope.read`,
+`readServer`, `getWrittenState`, `preloadedState` and `useDomain` all speak that shape. One instance
+comes from `scope.instance(domain, id)`, from `useDomainInstance`, or from `ctx.state` inside its own
+command. A preload is therefore `{ draft: { 'row-1': { text: 'hi' } } }`, never
+`{ draft: { text: 'hi' } }` — the second creates an instance called `text`.
+
+**The last holder disposes.** Two components naming one id share one instance; taking it counts a
+holder and disposing releases one. State goes when the count reaches zero, so a shared row survives
+one of its two viewers unmounting.
+
+The identity travels on the action, so a command's terminal stages fold back into the instance they
+were emitted from. There is no registry to register with and nothing to unregister.
+
+An instanced domain may not declare views: a view derives from one readable state and this has one
+per instance. Derive in the reader, or hold the value in a domain that is not instanced.
+
+See [[React#instances]] for the component-level contract.
 
 ## Validation
 
-Validation is split because the definition site and the hosting site know different facts.
+`defineDomain` rejects invalid identifiers, the domain name `__proto__`, non-object action
+declarations, a key declared as both action and view, a non-plain seed, and inherited declaration
+entries that runtime lookup would ignore. `createScope` then copies every declaration and rejects
+duplicate names, missing neighbours, forged wrapper records, symbol-keyed or non-enumerable views,
+and view keys in seeds or preload. In development it also rejects unsupported seed and view values.
 
-`defineDomain` rejects, among other malformed input:
+Rechecking at both sites is not an insult to TypeScript. JavaScript callers, casts, mutated
+definitions and proxies all survive compile time. The compiler is useful; it is not armed.
 
-- invalid domain or action identifiers;
-- the special domain name `__proto__`;
-- non-object action declarations;
-- inherited enumerable declaration entries that runtime lookup would ignore;
-- a key declared as both an action and a view;
-- a non-plain-object seed;
-- unsupported or clone-losing seed values in development.
-
-`createScope` then normalises and copies every declaration. It rejects:
-
-- duplicate hosted domain names;
-- missing declared neighbours;
-- malformed wrapper records, including forged or incomplete `$` tags;
-- symbol-keyed or non-enumerable views;
-- view keys present in seeds or preloaded state;
-- unsupported initial view values and inputs in development.
-
-Runtime validation exists because JavaScript callers, casts, mutated definitions, proxies, and excess
-properties all survive compile time. The compiler is useful. It is not armed.
-
-## Definition lifetime
-
-A scope reads and copies declaration maps during construction. Later mutation of the `DomainDef`
-does not change an existing scope. A later scope sees the later definition.
-
-Treat definitions as constants anyway. Depending on construction time to select an implementation is
-a factory wearing a fake moustache.
-
-## Registry limits
-
-The registry is program-wide:
-
-- a domain name must be unique across all augmentations;
-- augmentation must target the exact module specifier the consumer imports;
-- two separately installed libraries declaring the same name cause a TypeScript declaration conflict;
-- runtime JavaScript receives no input validation from the registry.
-
-These are architectural limits, not missing convenience helpers. Namespace domain names when a
-shared program may contain third-party definitions.
-
-See [[Actions-and-commands]] for action semantics, [[Views]] for derivation, and
-[[Scopes]] for instantiation.
+A scope copies declarations at construction, so mutating a definition afterwards changes nothing for
+an existing scope. Treat definitions as constants: depending on construction time to select an
+implementation is a factory wearing a fake moustache.

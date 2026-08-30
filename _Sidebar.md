@@ -1,20 +1,20 @@
 - [[Home]]
-- [[Architecture]]
 
-**Core**
+**Write**
 
 - [[Domains]]
-- [[Actions-and-commands|Actions and commands]]
-- [[Views]]
+- [[Dispatch]]
+- [[State]]
+
+**Run**
+
 - [[Scopes]]
-- [[Equality-and-state-values|Equality and state values]]
-- [[Logging]]
+- [[React]]
 - [[Testing]]
 
-**Integration**
+**Internals**
 
-- [[React]]
-- [[Writing-a-binding|Writing a binding]]
+- [[Architecture]]
 
 ---
 
