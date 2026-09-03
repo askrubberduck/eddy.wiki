@@ -1,6 +1,7 @@
-A test builds its own scope, so isolation is the default rather than a discipline.
-`@askrubberduck/eddy/testing` adds an action recorder and reset helpers on top of that. What it does
-not add is a second runtime with kinder semantics — you are testing the store you ship.
+# Testing
+
+Test scopes, action recording, and waiting without superstition. The duck's view of async tests:
+a `setTimeout(…, 50)` is a confession, not a strategy.
 
 ```ts
 import { createTestScope, flush, resetVersion, settled } from '@askrubberduck/eddy/testing'
@@ -9,105 +10,83 @@ import { createTestScope, flush, resetVersion, settled } from '@askrubberduck/ed
 ## `createTestScope`
 
 ```ts
-const scope = createTestScope({ name: 'cart-test', domains: [cart, session] })
+const scope = createTestScope({ domains: [catalog, cart] })
 
-await scope.emit('cart.clear')
+await scope.emit('cart.add', { sku: 'MUG-1', qty: 2 })
 
-scope.actionTypes() // ['cart.clear']
-scope.actions() // copied action records
-scope.clearActions() // clears the recorder, not the scope
+scope.actionTypes() // ['cart.add', 'cart.add.done']
+scope.actions() // the same, whole actions, stamps included
+scope.clearActions()
 ```
 
-An ordinary `Scope` plus those three. Recording uses `onAction`, so it happens before each fold: a
-recorded action proves the queue reached the job, not that the fold committed. Assert state as well
-when state is the contract.
+An ordinary scope — every option `createScope` takes, the same `emit`, `read`, `on` and `dispose` —
+that records every action in dispatch order through `onAction`. A recorded action is the copy
+`onAction` saw, before the fold, so a stage cannot have touched it. `name` defaults to `test-N`.
+Pass your own `onAction` and it runs after the recorder.
 
-It accepts `name`, `domains` and an optional `onAction`. It does not accept `preloadedState` — use
-`createScope` when preload behaviour is the subject.
-
-## A useful test
-
-```ts
-const scope = createTestScope({ domains: [cart, session] })
-
-const item = await scope.emit('cart.add', { sku: 'MUG-1', qty: 2 })
-
-expect(item.sku).to.equal('MUG-1')
-expect(scope.actionTypes()).to.deep.equal(['cart.add', 'cart.add.done'])
-expect(scope.read('cart').items).to.have.length(1)
-expect(scope.read('cart').subtotal).to.equal(1800)
-```
-
-Handler result, action protocol, written state, derived state. An assertion that would pass if the
-command never ran is not a test; it is ambient reassurance.
+Build a scope per test. Two tests sharing one share its state, its listeners and its in-flight
+commands, and the failure that produces is the kind that passes alone.
 
 ## Waiting
 
-Prefer awaiting the promise that owns the work: `await scope.emit('cart.add', input)`.
+Prefer awaiting the promise that owns the work: `await scope.emit('cart.add', input)` resolves
+when the outcome has folded, with the result in hand. Most tests need nothing else.
 
 `settled(scope)` asks the scope. It returns once nothing is queued and no command handler is
-outstanding, and throws — naming the scope and the addresses still in flight — rather than hanging.
-Use it whenever the thing being waited for is the scope's own work. A reaction's continuation past
-its own `await` is not the scope's work, and `settled` returns without it.
+outstanding, and throws rather than hangs — naming the scope and the addresses still in flight —
+after a timeout that defaults to one second (`settled(scope, { timeout })`). Use it whenever the
+thing being waited for is the scope's own work: a cascade of commands an effect started, a
+`latest` chain, anything `emit` was not awaited for.
 
-`flush(times = 3)` yields to the host a fixed number of times. It waits for nothing in particular,
-which is exactly right for work the scope does not track: an async effect is detached the moment it
-starts, so no amount of asking the scope will reveal it. It is also the tool for a superseded handler
-whose own timer is still running — that invocation is no longer live, so `settled` returns
-immediately and correctly.
+`flush(times = 3)` yields to the host `times` macrotasks. It waits for nothing in particular, which
+is exactly right for work the scope does not track: an effect's continuation past its own `await`,
+a watcher handler's timer, a superseded handler that is still running. `settled` returns without
+those, because they are not the scope's work. The count is wall-clock tuning: `setTimeout(…, 0)`
+has a floor, so `flush(20)` buys roughly twenty milliseconds. Where a number is standing in for
+"until the scope is quiet", `settled` says so directly, and increasing `times` until CI stops
+complaining is how a suite learns to lie.
 
-A count passed to `flush` is wall-clock tuning, not steps: `setTimeout(…, 0)` has a floor, so
-`flush(20)` buys roughly twenty milliseconds. Where that number stands in for "until the scope is
-quiet", `settled` says so directly. Increasing `times` until CI stops complaining is how a suite
-becomes superstitious.
+## Commands
 
-## Reset
-
-```ts
-beforeEach(() => resetVersion())
-```
-
-`resetVersion()` rewinds the shared action counter so the next action is version `1`. It is a no-op in
-a production build: a rewind reissues versions already in flight, and `isStale` compares by equality,
-so a genuinely new response would read as not stale. Safe only when tests sharing a package instance
-do not run concurrently — prefer asserting correlation and monotonic order over hard-coded numbers.
-
-There is nothing else to reset. Diagnostics are `createScope` options, so a test wanting a recording
-logger passes one to its own scope and no other scope is affected.
-
-## Failures
-
-Command, validation, reducer, stage and view failures belong to the returned promise:
+A handler is a function, and a test controls it by controlling what it calls:
 
 ```ts
-await assert.rejects(scope.emit('cart.add', badInput), /out of stock/)
+const gate = deferred<Item>()
+api.reserve = () => gate.promise
+
+const adding = scope.emit('cart.add', { sku: 'MUG-1', qty: 2 })
+expect(scope.read('cart').pending).to.equal(true)
+
+gate.resolve({ sku: 'MUG-1', qty: 2, price: 900 })
+expect(await adding).to.deep.equal({ sku: 'MUG-1', qty: 2, price: 900 })
+expect(scope.read('cart').pending).to.equal(false)
 ```
 
-Reaction failures use `onUnhandledError`:
+A `latest` command's loser rejects with `CommandAborted`; assert the rejection rather than
+swallowing it, or the test passes for the wrong reason. A `join` command's second caller resolves
+with the first's result; assert both promises.
 
-```ts
-const errors: unknown[] = []
-const scope = createTestScope({ domains: [cart], onUnhandledError: error => errors.push(error) })
+## Reactions
 
-await scope.emit('cart.triggerWatcher')
-await flush()
+Effects and watchers are not awaited by `emit`. A test that asserts what an effect did asserts a
+side effect, and the honest shape is a fake with a promise: the effect calls `api.audit`, the fake
+records the call and resolves a deferred, the test awaits the deferred. `flush()` is the blunt
+alternative for an effect whose only work is another emit.
 
-expect(errors).to.have.length(1)
-```
+Errors that reach `onUnhandledError` are the test's to catch: pass a reporter that collects, and
+assert the collection is empty at the end. A default reporter writes to `console.error`, which a
+suite reads as noise and a bug as camouflage.
 
-Ignored command rejections belong to the platform's unhandled-rejection channel, not
-`onUnhandledError`. Test that in an isolated process: test runners install their own listeners and
-are rarely neutral observers of process death.
+## `resetVersion`
 
-## Assert the actual contract
+Sequence numbers come from one counter shared by every scope in the process. A test that asserts
+exact `__seq` values across a fresh scope may reset it in a development build; a production build
+ignores the call, because reissuing numbers already in flight would make `isStale` call a stale
+response fresh. Most tests should assert order — `a.__seq < b.__seq` — and leave the counter alone.
 
-- Reference stability needs `===` on an object or array, not equality between two numbers.
-- `latest` needs proof that the old promise rejects, its terminal action is absent, and the new
-  result owns state.
-- A no-op fold needs proof that the action was recorded while the state reference and notification
-  count stayed unchanged.
-- Disposal needs proof that the caller settles and the signal aborts. A handler may still ignore it.
-- Diagnostic privacy needs a non-empty trace and positive proof that each sentinel entered the
-  corresponding input, result and error path.
+## React
 
-Tests are executable documentation. Unlike prose, they at least object when reality changes.
+Render with a scope per test through `ScopeProvider`, and dispose it in `afterEach`. A hook that
+subscribed after the scope was disposed registers nothing and logs an `error`; a test that sees that
+line has ordered its cleanup wrong. `useDomainInstance` takes its lease in a passive effect, so an
+assertion about the aggregate belongs after `act`, not inside the render.

@@ -12,7 +12,7 @@
 - [[React]]
 - [[Testing]]
 
-**Internals**
+**Underneath**
 
 - [[Architecture]]
 

@@ -1,19 +1,25 @@
-Six pages own a contract each. One owns the machine underneath them. Source and tests are
-authoritative; if prose disagrees with executable behaviour, the prose has volunteered for removal.
+# eddy
 
-| Page             | Answers                                                                |
-| ---------------- | ---------------------------------------------------------------------- |
-| [[Domains]]      | What you write: state, actions, views, watchers, cross-domain wiring   |
-| [[Dispatch]]     | What happens when you emit: stages, cancellation, errors               |
-| [[Scopes]]       | The store: create, read, subscribe, preload, SSR, diagnostics, dispose |
-| [[State]]        | What state may hold, and when two values are the same                  |
-| [[React]]        | The shipped React binding, and the seam any other one adapts           |
-| [[Testing]]      | Test scopes, action recording, and waiting without superstition        |
-| [[Architecture]] | The queue, the transaction, the cascade guard, and the diagrams        |
+A state manager, explained to a rubber duck until only the parts that survived were left.
 
-New here? The [README](https://github.com/askrubberduck/eddy#readme) sells it in thirty seconds, the
-[shop example](https://github.com/askrubberduck/eddy/tree/main/examples) runs, and [[Domains]] is
-where the writing starts. [[Architecture]] is for when you want the machine, not the contract.
+Every page here owns one contract. When a page and the code disagree, the code is right and the
+page has volunteered for correction — the source and its tests are the specification; this is the
+specification read aloud.
 
-There are no shipped Vue or Solid bindings. Untested framework sketches were deleted; fiction is a
-poor compatibility layer.
+| Page             | Owns                                                                     |
+| ---------------- | ------------------------------------------------------------------------ |
+| [[Domains]]      | What you write: state, actions, views, watchers, wiring, instances       |
+| [[Dispatch]]     | What `emit` does: stages, cancellation, errors, the action object        |
+| [[State]]        | What state may hold, when two values are the same, what a build enforces |
+| [[Scopes]]       | The store: reading, observing, preloading, settings, handles, disposal   |
+| [[React]]        | The shipped binding, and the three calls any other binding needs         |
+| [[Testing]]      | Test scopes, action recording, and waiting without superstition          |
+| [[Architecture]] | The machine: hosting, the queue, the transaction, the guard, diagrams    |
+
+New here? The [README](https://github.com/askrubberduck/eddy#readme) makes the case in a minute,
+the [shop example](https://github.com/askrubberduck/eddy/tree/main/examples) runs and asserts its
+own contracts, and [[Domains]] is where the writing starts. [[Architecture]] is for when you want to
+know what the duck is standing on.
+
+There are no Vue or Solid bindings. There is one React binding and a seam of three calls that any
+framework's reactivity layer can adapt. The duck does not ship what it has not run.

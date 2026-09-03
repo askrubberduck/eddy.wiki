@@ -1,289 +1,190 @@
-The machine as built. [[Dispatch]] says what you can rely on; this page says how, and assumes you
-want the queue rather than a metaphor for it. It starts at `src/scope.ts#createScope`.
+# Architecture
 
-## Blueprint and instance
+The machine under the contracts. Nothing here is needed to use eddy; all of it is needed to change
+it, and the duck would rather you read it than reconstruct it from a stack trace.
 
-A domain definition is inert: a name, a seed, and declaration maps. `createScope` copies those
-declarations and creates the live state, view cache, listeners, command registry and FIFO queue.
-Reusing one definition in two scopes creates two stores.
+## The modules
 
-```mermaid
-flowchart TD
-  D["Domain definitions<br/><i>inert: name, seed, declarations</i>"]
-  D -->|createScope| SA
-  D -->|createScope| SB
+| Module                    | Owns                                                                                            | May not                                                       |
+| ------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `internal/state-value.ts` | What a value may be, the development walk and freeze, the structural clone                      | Know about scopes, actions or views                           |
+| `internal/equal.ts`       | Whether two supported values differ                                                             | Validate; the walk never runs inside equality                 |
+| `internal/address.ts`     | The address grammar                                                                             | Anything else                                                 |
+| `internal/version.ts`     | The process-wide sequence counter and `isStale`                                                 | Reset outside development                                     |
+| `types.ts`                | The registry and every type a consumer meets                                                    | Run                                                           |
+| `domain.ts`               | The declaration shape and its refusals, at authoring time                                       | Run anything                                                  |
+| `views.ts`                | Deriving values from one domain's written state                                                 | Reach the registry, emit, or outlive a resolution             |
+| `hosting.ts`              | Reading definitions into a scope's records once: seeds, preload, neighbours, wires, first state | Run anything after construction                               |
+| `scope.ts`                | The queue, the transaction, dispatch, observation, instances, disposal                          | Validate a value, resolve a view, or read a definition itself |
+| `config.ts`               | One validated settings record, one contained call                                               | Hold per-scope state                                          |
+| `react.ts`                | Binding a scope to React's render lifecycle                                                     | Contain domain logic                                          |
+| `testing.ts`              | Recording and waiting                                                                           | Reach anything a consumer cannot                              |
 
-  subgraph A["Scope A"]
-    SA["queue · hosted state<br/>view caches · listeners"]
-  end
+`index.ts` exports the surface and nothing else. `hosting.ts#hostDomains` is the whole of
+construction; `scope.ts#createScope` calls it once and runs what it returns.
 
-  subgraph B["Scope B"]
-    SB["queue · hosted state<br/>view caches · listeners"]
-  end
+## Hosting
 
-  C(["<b>__seq counter on globalThis</b><br/>one per realm, shared by every scope"])
-  SA -.->|stamps| C
-  SB -.->|stamps| C
-```
+`createScope` validates settings, then `hostDomains` builds one record per domain: the
+declarations copied into private maps (so a definition mutated later cannot enter a live
+dispatch), the seed produced and checked, the preload merged over it, `uses` copied, and an empty
+view cache. Then it resolves the graph — every neighbour hosted, every `on` and `effects` key
+answerable — and assembles the first state of every domain by resolving its views once. Only then
+does the scope exist. Watchers are seeded last, by running each source once against that first
+state, so "last time" has a value before anything can move.
 
-Two scopes share code and the action counter. Nothing else — two scopes in one realm emitting one
-action each produce consecutive `__seq` values. The counter is per realm rather than per process: it
-lives on `globalThis`, so worker threads sharing a process each get their own and their stamps can
-collide with one another. An effect that closes over a module variable still shares that variable.
-Eddy isolates state; it does not rewrite JavaScript.
+Everything after that is mutation of three slots per domain — the written fields, the view cache,
+the assembled state — and of the scope's own bookkeeping. The records themselves never change.
 
 ## One dispatch
 
-Every action uses the same queue. Pure actions make one pass. Commands make an invocation pass and,
-if the handler finishes and the invocation was not cancelled first, one terminal `.done` or `.failed`
-pass. An invocation cancelled before its handler settles makes no terminal pass at all, however that
-handler goes on to settle. An invocation whose own terminal stage disposes the scope has already made
-the pass; what it loses is the outcome, not the fold.
+```mermaid
+flowchart TD
+  E["emit(address, input)"] --> V{address valid,<br/>scope live?}
+  V -- no --> R1["reject"]
+  V -- yes --> Q["enqueue: stamp __seq, freeze"]
+  Q --> D{draining?}
+  D -- yes --> W["wait in queue"]
+  D -- no --> J["run job"]
+  J --> OA["onAction(copy)"]
+  OA --> F["fold: draft every<br/>participating domain"]
+  F -- a stage threw --> RB["roll back; reject"]
+  F -- nothing moved --> RX["react"]
+  F -- moved --> C["commit: validate, freeze,<br/>publish, notify, watchers"]
+  C --> RX
+  RX --> S["settle promise"]
+  S --> N{queue empty?}
+  N -- no --> J
+  N -- yes --> X["drain returns"]
+```
+
+**The queue is synchronous.** `enqueue` starts a drain unless one is running; a nested `emit` —
+from a watcher, an effect, an `on` fold's neighbour — appends and returns, and the running drain
+picks it up. A top-level `emit` of a `reduce` therefore returns after the whole cascade it caused
+has run. The promise for each job settles inside the drain, at step 6, which is why nothing in a
+reaction can be awaited by the dispatch that started it without deadlocking the pump: the pump
+never awaits.
+
+**A job is one of three kinds.** A `reduce` job folds and settles. A `called` job folds the
+`called` stage, then starts the handler. A `terminal` job folds `done` or `failed` and `finally`,
+then settles the invocation the handler belongs to. All three pass the same gate first: after
+disposal nothing folds, resolves or publishes.
+
+**The cascade guard** counts jobs per drain and keeps the last ten causes — the address that
+emitted each job, or `emit` when it came from outside. Past ten thousand, the queue is dropped,
+every dropped promise rejects with one `CascadeAborted`, and the same error is reported. The
+counter and the last cause survive in `inspect()`.
+
+## The fold, and the transaction
+
+For one action, every domain that owns the address or wires it with `on` gets a draft: a copy of
+its written fields (by reference — nothing is cloned until a stage replaces something), a copy of
+its view cache, and its current assembled state. The stages that apply run in order, each one
+against the draft the previous one left. After each stage that moved something, the draft's views
+are re-resolved, so the next stage — and a `finally` reading `state.subtotal` — sees derived state
+that agrees with the written state it is about to read.
+
+A stage's return is checked before it is merged: a plain object of fields or nothing; no view key;
+no `__proto__`; and in development, no value the [[State]] contract refuses. Then the keys it
+named are compared structurally against the committed state. Only a key that actually differs is a
+candidate.
+
+When every draft is done, the candidates are compared once more against what is committed — net
+movement, not per-stage movement, so a field moved and put back does not commit — and if any
+domain moved, the commit runs: a new root is built from the candidates, validated and frozen in
+development, and only then assigned. Assignment is the one place state becomes readable. A throw
+anywhere before it — a stage, a view, the freeze itself — leaves every domain as it was, and the
+job's promise rejects. That is invariant 1: a dispatch publishes all of its drafts or none, within
+one scope. A fold that emits into a _second_ scope and then throws leaves the second scope's
+commit standing; no store makes a cross-store commit atomic, and neither does this one.
+
+After assignment: subscribers are notified, then watchers run. A watcher runs when its own domain
+moved or one of its `uses` neighbours did; its source is recomputed against the new state, compared
+with last time, and its handler fires on a difference, after the previous fire's teardown.
+
+Then the reactions — `effects`, exact `on` listeners, `'*'` listeners — and then the promise
+settles. A reaction sees the committed state and may emit; what it emits joins the queue behind
+whatever is already there.
+
+## Commands
 
 ```mermaid
 sequenceDiagram
-  participant C as Caller
-  participant Q as Scope queue
-  participant O as onAction
-  participant F as Transactional fold
-  participant V as Views
-  participant S as Subscribers
-  participant W as Watchers
-  participant E as Effects / scope.on
-  participant H as Command handler
-  C->>Q: emit cart.add(input)
-  Q->>O: copied invocation action
-  O-->>Q: observer cannot veto
-  Q->>F: draft every affected domain
-  F->>V: resolve views after each effective stage
-  V-->>F: assembled domain state
-  F->>F: validate root, then commit once
-  F->>S: notify if any domain identity changed
-  F->>W: run changed watchers
-  Q->>E: run post-fold reactions
-  Q->>H: start handler without awaiting it
-  H-->>Q: enqueue cart.add.done or cart.add.failed
-  Q->>O: copied terminal action
-  Q->>F: repeat the same fold path
-  Q->>E: run terminal reactions
-  Q-->>C: settle the original promise
+  participant C as caller
+  participant S as scope
+  participant H as handler
+  C->>S: emit('cart.add', input)
+  S->>S: job: fold `called`, react
+  S->>H: handler(input, ctx)
+  Note over H: ctx.state reads live<br/>ctx.signal may abort
+  H-->>S: result | throw
+  S->>S: job: fold `done` | `failed`, then `finally`, react
+  S-->>C: resolve(result) | reject(error)
 ```
 
-The order for one successful job is fixed:
+A command is an invocation: the input, an `AbortController`, the promise the caller holds, the
+`__seq` of its `called` action (its `version`), and the concurrency slot it occupies. The handler
+starts after the `called` fold has committed, with a context whose `state` getter reads the domain's
+current assembled state on every access. When the handler settles, the invocation either enqueues
+its terminal job or is dropped:
 
-1. `onAction` sees a shallow copy.
-2. Every affected domain is drafted in host order.
-3. Effective stages run in declaration order; views materialise between stages.
-4. The new root is validated and all drafts commit together.
-5. Scope subscribers run if at least one domain object changed.
-6. Changed watchers run.
-7. Domain effects and `scope.on` listeners run.
-8. For an invocation job, the command handler starts.
+- **superseded** — a newer `latest` call owns the slot: the outcome is dropped, and a rejection
+  that is not the installed abort reason is reported;
+- **cancelled** — disposal, or a `latest` sibling, already settled the promise: same;
+- **otherwise** — a terminal job carrying `__originSeq: version` is enqueued.
 
-A fold that changes nothing skips the commit, the `folded` diagnostic, subscribers and watchers.
-Effects still run, because actions are facts rather than excuses to modify state.
+The terminal job folds the outcome stages and then settles the invocation with the handler's
+outcome — the handler's, even if a stage threw; that throw is reported as a second failure. The
+invocation is decided before publication and released after, so disposal between the two still
+resolves the caller.
 
-The queue never awaits a handler. A handler may await `ctx.emit`; awaiting it inside the queue would
-deadlock the queue it needs.
+**Slots.** `latest` and `join` ask the same question — is another call to this address running? —
+and keep the answer in one map from slot to invocation. `latest` replaces the occupant and cancels
+it; `join` returns the occupant's promise. A plain command occupies no slot. On an instanced domain
+the slot key includes the instance's id and generation, so two instances never answer for each
+other and a call that belongs to a replaced instance is not joined by its successor.
 
-## The transaction boundary
+## Instances
 
-Reducers and views work on drafts, assembled by `src/views.ts#resolveViews`. If a reducer, equality
-check, view or root validation throws, nothing from that action is published and the next action
-starts from the last committed state.
+An instanced domain's written state is a map from id to instance; the assembled state is the
+same map, because an instanced domain has no views. A fold into it must name an instance —
+`__instance` on the action, or the fold is refused — and finds it in the map, or the fold is
+dropped and reported once per instance: gone, or replaced.
 
-Where the error goes depends on the pass. On an invocation pass the promise from
-`src/scope.ts#emit` rejects with it. On a terminal pass the handler has already settled, so it goes
-to `onUnhandledError` and the promise keeps the handler's own outcome — unless the invocation was
-cancelled, which outranks both.
+Replacement is what the generation is for. Each seeding of an id increments a per-domain counter,
+and a handle carries the generation it acquired; an action emitted through the handle carries both.
+When the fold runs, the id may name a later instance wearing the same string, and the generation
+says so. Liveness is not identity.
 
-The guarantee assumes immutable input. In production a reducer can mutate a nested object already
-owned by live state before throwing; that mutation happened outside the transaction because it reused
-the live reference. `src/internal/state-value.ts` freezes in development to catch it, and reaches
-every value state may hold, since none of them has internal slots. The cure in production is
-unchanged: do not mutate state.
+Leases are counted per id. `instance()` claims an owner when the arrival commits, so an arrival
+that never publishes claims nothing; `dispose()` on the last owner removes the instance from the
+map in a commit of its own, and keeps the generation so a stale handle cannot match a successor.
+The React binding prepares an instance's first-render state without publishing, and takes the
+lease in the mount effect; that object is private to the binding, and the reason is on the seam.
 
-## Nested dispatch and the cascade guard
+## Views
 
-An `emit` from a subscriber, watcher, effect, listener or `onAction` appends a job rather than
-re-entering the fold, so a branching cascade is breadth-first:
+A domain's views are resolved from its written fields through a lens: an ordinary object holding
+the written fields plus one accessor per view, each accessor resolving its view on demand and
+memoising for the pass. A selector receives the lens; what it returns is the view's input. The
+input is compared with the input cached from last time, and the transform runs only on a
+difference; its output is compared with the cached value, and the previous reference is kept on
+equality. The cache lives on the draft during a fold and is committed with it, so a resolution that
+throws is rolled back with everything else.
 
-```text
-A emits B and C; B emits D  ->  A, B, C, D
-```
+The lens is shared by every selector in one pass, so in development its shape is compared after
+each selector runs, and any escape — a redefined key, a swapped prototype, a symbol — is refused
+by name. A selector that returns the lens itself gets, as its input, the written fields plus every
+sibling view except itself; a selector that hides the lens inside a container is refused, because
+an accessor is not state. A view that reaches itself through a sibling is a cycle and is reported
+in either declaration order.
 
-State emitted by a nested call is not visible until that call's promise settles. Await it when the
-next line depends on it.
+## What is deliberately absent
 
-One drain accepts at most 10,000 jobs. Crossing the limit clears the remaining queue, rejects its work
-with a `CascadeAborted` naming the cause tail, and leaves the scope usable.
-
-**What "usable" holds.** Nothing is torn: every fold that ran committed atomically, so a reducer
-keeping two fields in a relationship has that relationship intact at the abort. What is arbitrary is
-_where the sequence stopped_. There is no rollback, deliberately — subscribers were notified and
-effects ran on the way through, up to ten thousand times, some of them reaching the network, and
-restoring the pre-drain state would leave every observer contradicting the store while recalling none
-of what the effects already did. The state is well-defined and is still not the state your application
-designed. A trip is a bug to fix, not a condition to handle.
-
-The bound is a **count, not a clock**: about 50 ms of blocked main thread on V8, more under a
-development build, more again on Hermes. A millisecond budget would be cheaper on that axis and would
-abort at a different point on every machine, making the same loop irreproducible. For a bug detector,
-determinism is worth more than the milliseconds.
-
-A genuine loop re-trips on **every** subsequent emit, burning that cost again each time, which is what
-`inspect().cascades.count` climbing is telling you.
-
-**The bound is per synchronous drain, and only that.** A completed command starts a new drain from its
-microtask, so a chain of ten thousand awaited commands is ten thousand drains of one job and never
-crosses the limit. This guards the synchronous queue — a reducer's own reaction re-entering the fold
-forever — not asynchronous work, which is bounded by whatever bounds the awaits.
-
-## Command lifecycle
-
-```mermaid
-stateDiagram-v2
-  [*] --> Validate
-  Validate --> Rejected: invalid address or disposed scope
-  Validate --> Called: enqueue invocation
-  Called --> Rejected: called fold fails
-  Called --> Cancelled: superseded or disposed
-  Called --> Running: fold and reactions succeed
-  Running --> Cancelled: superseded or disposed
-  Running --> Done: handler resolves
-  Running --> Failed: handler rejects
-  Done --> Fulfilled: done and finally fold
-  Done --> Cancelled: a terminal stage disposes
-  Failed --> Rejected: failed and finally fold
-  Failed --> Cancelled: a terminal stage disposes
-  Cancelled --> Rejected: caller receives cancellation
-  Fulfilled --> [*]
-  Rejected --> [*]
-```
-
-`latest: true` keeps one live invocation per command address, and per instance on an instanced domain.
-A newer call rejects the older promise with `CommandAborted`, aborts its `ctx.signal`, and prevents its
-terminal action. Any earlier `called` stage has already happened and is not rolled back; any external
-side effect the old handler performed also remains in the universe. Pass the signal to cancellable
-work — wishful thinking is not cancellation.
-
-Disposal rejects a live command with `CommandAborted`, aborts the signal, and suppresses host-level
-unhandled-rejection noise for that scope-initiated cancellation. The handler must still cooperate.
-JavaScript has no safe `kill this function` button.
-
-### Disposal is one boundary
-
-It falls between `onAction` and the fold. Two things run before it — the `started` diagnostic and
-`onAction` — and disposing from either stops the job: a pure reduce does not fold and its promise
-rejects, a command is not started, and a terminal outcome already computed is not published. If that
-handler later fails on its own account, the failure reaches `onUnhandledError` rather than
-disappearing with the fold.
-
-Every other hook runs from inside the fold onwards, where disposal cannot unmake what the fold already
-did. A reducer is not "before the commit" in any useful sense: by the time it runs the transaction is
-under way, and it will publish.
-
-| `dispose()` called in | A pure action                                 | A command's invocation                                           |
-| --------------------- | --------------------------------------------- | ---------------------------------------------------------------- |
-| the `started` log     | `emit` rejects, nothing commits, no listeners | `emit` rejects, nothing commits, the handler never starts        |
-| `onAction`            | `emit` rejects, nothing commits, no listeners | `emit` rejects, nothing commits, the handler never starts        |
-| a reducer             | `emit` resolves, state commits, listeners run | `emit` rejects, `called` state commits, the handler never starts |
-| an effect             | `emit` resolves, state commits, listeners run | `emit` rejects, `called` state commits, the handler never starts |
-| a `scope.on` listener | `emit` resolves, state commits, listeners run | `emit` rejects, `called` state commits, the handler never starts |
-
-The action kind separates the columns. A pure action's promise settles with its fold, so once the fold
-publishes the promise resolves. A command's promise belongs to an invocation, and disposal cancels that
-invocation whatever its `called` stage wrote — so a disposed command leaves committed state behind and
-still rejects. Two different things settling, not a contradiction.
-
-What disposal stops, from a reducer onwards, is everything enqueued next.
-
-## Sequence stamps
-
-Every queued action receives a realm-wide, 1-based `__seq` from
-`src/internal/version.ts#nextVersion`. The counter lives behind
-`Symbol.for('@askrubberduck/eddy/sequence-counter@1')`, so duplicate package instances share it.
-
-A terminal action also carries `__originSeq`, the invocation's `__seq`:
-
-```text
-cart.add        __seq: 41
-cart.add.done   __seq: 42  __originSeq: 41
-```
-
-`src/internal/version.ts#isStale` returns `true` only when both versions exist and differ. Absence is
-not stale; hand-written `!==` checks commonly discard the first response and then congratulate
-themselves for being defensive.
-
-## Address enforcement
-
-Compile time and runtime enforce different parts of one contract.
-
-| Layer        | Source                                               | Enforces                                                                                               |
-| ------------ | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| Compile time | The augmented `Domains` registry                     | Domain names, action names, input/result types, command outcomes, declared neighbours                  |
-| Runtime      | `src/internal/address.ts`, hosted definitions, state | Identifier syntax, hosted domains, declared actions, invocable versus terminal addresses, and disposal |
-
-The parser accepts `domain.action`, `domain.action.done`, and `domain.action.failed`, with segments as
-JavaScript-style identifiers. `emit` accepts only the first form.
-
-**A registry belongs to a package identity, not to a specifier and not to a file.** Two aliases
-pointing at one installed copy share one registry. So do two _separate installs of the same name and
-version_, because TypeScript treats them as one package — the ordinary monorepo case, and the one
-worth knowing. Only differing versions split the registry, and then an augmentation written against one
-is invisible from the other. Renaming the specifier in a `paths` entry changes nothing either way.
-
-The consequence reaches past packages. Any two things compiled as one program against one copy share
-one set of domain names, so two applications in a workspace cannot both own a `session` domain with
-different shapes:
-
-```
-error TS2717: Subsequent property declarations must have the same type. Property 'session'
-must be of type 'DomainType<{ userId: string; }, {}, {}>', but here has type
-'DomainType<{ token: number; }, {}, {}>'.
-```
-
-The remedy is renaming a domain, which reaches every address string that names it — worth knowing
-before a workspace is laid out rather than after.
-
-## Extension points
-
-| Hook                    | Position                                       | Payload                  | Can mutate the action? |
-| ----------------------- | ---------------------------------------------- | ------------------------ | ---------------------- |
-| `ScopeOptions.onAction` | Before every fold                              | Shallow action copy      | No effect on dispatch  |
-| `scope.subscribe`       | After a committed state change                 | None                     | No action supplied     |
-| `watch`                 | After subscribers, when selected value changes | Next and previous values | No                     |
-| Domain `effects`        | After watchers for one address                 | Typed action             | No                     |
-| `scope.on`              | Same post-fold position as effects             | Typed action             | No                     |
-
-`onAction` is fixed at construction, pre-fold, and cannot veto. It suits recording an action stream,
-not reconstructing `{previousState, action, nextState}`. There is no public action injection API, so
-terminal-action replay and transparent cross-tab replication require kernel work rather than a
-sufficiently confident wrapper.
-
-## Deliberate limits
-
-- No batching primitive. Each state-changing action notifies once, so a command may notify for its
-  invocation and again for its outcome.
-- Async effects start in declaration order and are not awaited. Completion order is undefined.
-- A subscriber receives no changed-domain list. Re-read the domain and compare the stable reference.
-- `scope.name` is a diagnostic label, not an address and not unique.
-- Diagnostics belong to a scope, not the process. The version counter is the one thing still shared
-  across duplicate package instances.
-
-## File map
-
-| File                          | Responsibility                                          |
-| ----------------------------- | ------------------------------------------------------- |
-| `src/types.ts`                | Registry, addresses, public state and action types      |
-| `src/domain.ts`               | Declaration wrappers and `src/domain.ts#defineDomain`   |
-| `src/scope.ts`                | Hosting, queue, fold, reactions, commands, and disposal |
-| `src/views.ts`                | View resolution, caching, and state assembly            |
-| `src/config.ts`               | Logger and unhandled-error configuration                |
-| `src/react.ts`                | React binding                                           |
-| `src/testing.ts`              | Test scope and reset helpers                            |
-| `src/internal/equal.ts`       | Deep equality and changed keys                          |
-| `src/internal/state-value.ts` | Development validation, cloning, and freezing           |
-
-The contracts live on the other pages. This one owns the path between them; repeating every option
-here would only create a second version to become wrong.
+Middleware, a scope registry, runtime domain registration, a post-commit observation seam beyond
+`subscribe` and `on`, per-domain error handlers, batching, keyed supersession, a cascade budget
+that survives an `await`, a settle marker that makes `emit` wait for reactions, and an adapter for
+external streams. Each was weighed against the two applications this was built for and left out.
+The duck has watched every one of them become the thing a state manager is remembered for. A scope
+is an object the application holds; `socket.on(msg => void scope.emit(…).catch(report))` is the
+whole adapter.

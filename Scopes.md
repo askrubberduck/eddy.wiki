@@ -1,221 +1,116 @@
-A scope is one running store, reached by holding its reference. There is no global lookup, no
-default-scope registry, and no string address masquerading as dependency injection. Hold the
-reference or you do not have the store — which is also what makes one scope per server request
-possible.
+# Scopes
 
-## Create one
+A scope is one store. It hosts a set of domains, owns the dispatch queue, and is reached by
+reference — by the code that created it, by a provider that was handed it, by nothing else. There
+is no global. Two scopes in one process are two stores that share a sequence counter and nothing
+else, which is what makes a scope per test, per request, or per tenant an ordinary thing to have.
 
 ```ts
-const scope = createScope({
-  name: 'checkout',
-  domains: [catalog, session, cart],
-  preloadedState: { session: { userId: 'usr-1' } },
-  onAction: action => record(action),
-})
+import { createScope } from '@askrubberduck/eddy'
+
+const scope = createScope({ name: 'main', domains: [catalog, session, cart] })
 ```
 
-`domains` determines both runtime hosting and the compile-time surface of the returned scope:
+## `createScope`
 
 ```ts
-scope.read('cart')
-scope.read('editor') // compile error when this scope does not host editor
-```
-
-Every domain's declared `uses` must also be hosted. Order does not matter for that check; it does
-determine fold order.
-
-`name` is an optional diagnostic label. Anonymous scopes get `anonymous-1`, `anonymous-2`. Names need
-not be unique and cannot recover a scope. Putting a user ID in one puts it in every diagnostic
-record — labels are data when the application makes them data.
-
-`createScope` snapshots every declaration into private records, seeds each domain, applies preload,
-resolves views, seeds watcher values, validates the assembled root, and only then returns. It rejects
-malformed runtime input: duplicate or invalid names, missing neighbours, malformed declaration maps,
-symbol-keyed or non-enumerable views, seed or preload fields colliding with views, and — in
-development — unsupported values anywhere.
-
-## Surface
-
-```ts
-type Scope<TNames> = {
-  readonly name: string
-  emit(address, input?): Promise<…>
-  read(domain): Readable<domain>        // single-state domains only
-  instances(domain): Record<string, Readable<domain> | undefined>   // instanced domains only
-  getState(): Record<TNames, unknown>
-  getWrittenState(): Record<TNames, unknown>
-  on(descriptor | descriptors, handler): () => void
-  subscribe(listener): () => void
-  inspect(): ScopeReport
-  instance(domain, id): { id; read(); emit; dispose() }
-  dispose(): void
+type ScopeOptions = {
+  name?: string
+  domains: readonly Domain[] // what defineDomain returns
+  preloadedState?: { [domain]?: Partial<WrittenState> }
+  onAction?: (action: DispatchedAction) => void
+  logger?: Logger
+  logLevel?: 'silent' | 'info' | 'debug'
+  onUnhandledError?: (error: unknown, action: ReportedAction | undefined) => void
 }
 ```
 
-### `read` and `getState`
+`name` defaults to `anonymous-N`. It appears in every diagnostic and every error, so give a scope a
+name if you would like to know which one is complaining.
 
-`read(domain)` returns that domain's written fields and views. It takes a single-state domain only:
-an instanced one has no single state to answer with, and naming one is a compile error at the
-argument. `getState()` returns the root keyed by
-hosted domain name, and shows an instanced domain as its aggregate — it is the whole store, not a
-read of one thing.
+`domains` is the whole set. The scope's view of each definition is fixed here: declarations are
+read once into private records, seeds are produced, neighbours are resolved, wires are checked,
+and the first assembled state of every domain is published. Anything that goes wrong throws from
+`createScope`, naming the scope and the domain:
 
-Both references stay stable until their state changes. They are shallow-readonly in TypeScript and
-deep-frozen at development ingress. Production returns live, unfrozen objects — mutation corrupts the
-store, and the fact that a cast makes it compile is evidence about casts.
+- a domain hosted twice, or named with something that is not an identifier;
+- a neighbour in `uses` the scope does not host;
+- an `on` or `effects` key naming a domain in `uses` that has no such action;
+- a seed or a preload that the [[State]] contract refuses;
+- a definition whose declarations the runtime could never reach — a symbol key, a non-enumerable
+  entry, an inherited one — because a definition may arrive by hand and is checked as if it had.
 
-Reads still work after disposal. Disposal ends activity, not observability.
+An `on` or `effects` key naming a domain the scope does not host at all is not an error: the wire
+is dropped and logged on the `error` channel. A blueprint written for a larger scope may be hosted
+by a smaller one.
 
-### `instances`
+The type of the returned scope is `Scope<'catalog' | 'session' | 'cart'>` — the hosted names, and
+only those. `emit`, `read`, the hooks built from it: every surface refuses an address the scope
+cannot answer, at the keystroke.
 
-`instances(domain)` is the one surface that speaks the aggregate: every live instance of an instanced
-domain, keyed by id. It is the mirror of `read`, and refuses an ordinary domain — a compile error at
-the argument, and a throw for a caller arriving off the typed path — because `read(domain)` is
-already that domain's state.
-
-Every string is a key of the returned record, so a lookup answers `Readable<domain> | undefined`. One
-instance, with a lease on it, comes from `instance(domain, id)`.
-
-**The record is an ordinary object, so while no instance holds an id that names a member of
-`Object.prototype`, a lookup for that id answers with the member rather than with `undefined`.**
-`instances('draft').toString` is a function, and so are `constructor`, `valueOf` and
-`hasOwnProperty`; the type says `Readable<domain> | undefined`, so a truthy check passes on something
-that is not an instance. An instance actually holding the id shadows it and reads normally, which is
-what makes this a lookup edge rather than a refusal. `getWrittenState()` hands back the same shape
-and carries the same edge. An id is refused only for being empty or `__proto__`, so a server-issued
-one can collide — **reach the aggregate by an id you did not choose through `Object.hasOwn` first**,
-or iterate `Object.keys`, which lists own keys only and never sees these.
-
-### `subscribe`
+## Reading
 
 ```ts
-const unsubscribe = scope.subscribe(() => render(scope.read('cart')))
+scope.read('cart') // { items, pending, error, subtotal } — written fields and views
+scope.read('cart').subtotal
+scope.getState() // { catalog: …, session: …, cart: … }
+scope.getWrittenState() // the same, views omitted and deep-copied
 ```
 
-The listener takes no arguments and runs after a successful commit. Subscription is scope-wide: any
-hosted domain moving triggers it, so re-read the domain of interest and compare its stable reference.
+`read(domain)` returns the domain's readable state: written fields plus every view, one object,
+the same reference until something in it moves. It is shallow-readonly in TypeScript and deep-frozen
+in development. A read of a domain the scope does not host is an error; a read of an instanced
+domain is refused at the argument, because it has no single state — see below.
 
-A no-op fold sends no notification. Registrations are independent even for the same function. Listener
-sets are snapshotted before delivery, so one listener unsubscribing another does not alter the current
-pass. A throwing listener reaches `onUnhandledError` and does not skip its neighbours.
+`getState()` returns the root, keyed by domain. It shows an instanced domain as its aggregate.
 
-### `on`
+`getWrittenState()` returns written fields only, copied, in exactly the shape `preloadedState`
+accepts back. Persist that, `JSON.parse` it later, and hand it to `createScope`; views recompute.
+Handing `getState()` back instead is refused, because a preload carrying a view key is refused.
+
+## Preloading
 
 ```ts
-const stop = scope.on('cart.add.done', action => audit(action.input.sku, action.result.id))
+const scope = createScope({ domains: [cart, session], preloadedState: JSON.parse(saved) })
 ```
 
-`on` observes a typed address after its fold, subscribers and watchers — the same phase as domain
-effects. The listener receives the action even when the fold changed no state. The address is
-validated when registered.
+`preloadedState` is keyed by domain name, and each entry is a partial of that domain's written
+fields, merged over the seed at the top level. A key naming no hosted domain is ignored and
+logged at `info`. A view key is refused. A `Date` is refused in development.
 
-A list registers each member independently and returns one unsubscriber for all of them:
+The payload crossed a trust boundary, and one check runs to its leaves in every build: an own
+`__proto__` key anywhere inside a domain's preload is refused by path, because `JSON.parse`
+preserves it and a reader copying the object out with `Object.assign` would have its prototype
+replaced. That is the store's business; whether a cart item has a valid SKU is yours, and belongs
+before `createScope`.
+
+Development freezes the accepted payload. Production copies it, so the object you keep holding is
+not the object the fold builds on.
+
+An instanced domain preloads by id: `{ draft: { 'row-1': { text: 'hi' } } }`.
+
+## Observing
 
 ```ts
-scope.on(['cart.add.done', 'session.signOut'], action => {
-  if (action.type === 'cart.add.done') audit(action.result.id)
-})
+const stop = scope.subscribe(() => render(scope.read('cart')))
+const off = scope.on('cart.checkout.done', action => track(action.result))
+const all = scope.on('*', action => log(action.type, action.__seq))
+const some = scope.on(['cart.add.done', 'session.signOut'], action => …)
 ```
 
-Every member is validated before any is registered, so a bad member throws and leaves nothing
-subscribed — half a subscription observes less than it was asked to and says nothing about it. An
-empty list is refused for the same reason. Members are not deduplicated.
+`subscribe` fires after every commit that moved something, with no payload: read what you need.
+This is the seam a rendering layer binds to.
 
-`'*'` observes every action whose fold **completes**, and its handler receives the union of every
-address, so a check on `action.type` narrows to that address's exact payload. Name the parameter
-`ActionIn<D>` when the handler is not written inline.
+`on` fires after the fold of the named action has completed, whether or not it moved anything, with
+the typed action. An outcome address may be named only for a command. `'*'` names every action the
+scope dispatches, typed as their union, and is the one subscription that keeps observing when a
+domain gains an action; a list registers each member independently, checks every member before
+registering any, and returns one unsubscriber for all of them. An empty list is refused.
 
-Completes, not merely dispatched: an action whose own fold throws reaches no listener at all. Nor is
-completing the same as changing anything — a fold that commits no state still fires `'*'`, unlike
-`subscribe`, which stays silent. Where an exact address and `'*'` both match, the exact address is
-delivered first, and a handler registered at both is called twice.
+Listeners run after the domain's own `effects`, exact addresses before `'*'`, and none is awaited.
+A listener that throws is reported and does not stop its neighbours.
 
-Two things before reaching for it. It sees every input, every result **and every `failed` action's
-error**, so a sink attached here records payloads a per-address listener would not. And a listener
-that emits unconditionally re-enters itself, because its own emission is another action it observes.
-The cascade guard stops it and counts it in `inspect()`, but a backstop is not a licence.
-
-`'*'` names the scope rather than an action, so it resolves against a scope hosting nothing and simply
-never fires. It is the one subscription that keeps observing when a domain gains an action.
-
-### `onAction`
-
-A construction option, not a method. It runs before every fold and receives a shallow copy. It cannot
-veto, replace or delay dispatch, and mutation affects only the copy. Use it for recording. Throws and
-rejections reach `onUnhandledError`; the dispatch continues.
-
-A devtools protocol wanting every `{action, previousState, nextState}` needs a different kernel seam.
-Optimism cannot move a pre-fold callback after the fold.
-
-### `inspect`
-
-```ts
-const { queueDepth, inFlight, live, cascades } = scope.inspect()
-```
-
-What the scope was doing at one instant: jobs queued, addresses of commands whose handlers have not
-settled, invocations it still owns, and how many drains its cascade guard aborted with the most
-recent cause.
-
-A window, not a lever. Nothing in this library reads it and there is no counterpart that accepts —
-the first field that accepted would stop this being a report. `inFlight` names every unsettled
-command, addresses only, materialised at the moment of the call. `cascades.count` never resets; a live
-loop makes it climb once per `emit`, which is how "last month" tells itself from "right now".
-
-The abort reaches `onUnhandledError` as a `CascadeAborted` carrying `scope`, `limit` and `causes` —
-the chain of addresses as an array, since the useful question is which addresses are in the loop. It
-is a class so a reporter can branch on it; the alternative was a regular expression over prose.
-
-Every call allocates. Like `read`, it answers after disposal, which is usually when the question gets
-asked.
-
-## Preloaded state
-
-```ts
-const scope = createScope({ domains: [cart, session], preloadedState: { cart: { items: payload.items } } })
-```
-
-- values are partial written state, merged over the domain seed;
-- an instanced domain takes an aggregate keyed by id, each value merged over a fresh instance seed;
-- view keys are rejected;
-- each payload is copied to its leaves, so nothing nested beneath it stays shared with the store —
-  retaining a payload and mutating it later changes nothing here;
-- omitted domains use their seeds; unknown domain keys are ignored and logged.
-
-`getWrittenState()` produces exactly that shape, so persistence round-trips:
-
-```ts
-localStorage.setItem('store', JSON.stringify(scope.getWrittenState()))
-createScope({ domains, preloadedState: JSON.parse(localStorage.getItem('store')!) })
-```
-
-`getState()` does not and cannot: it returns the assembled root, views included, so feeding it back
-names a view key and is refused. The written read composes instead of a blocklist that has to be
-updated every time a view is added.
-
-`getWrittenState()` hands out a structural copy, so editing what you are about to serialize cannot
-reach committed state. The copy carries exactly what state may hold — including `undefined`, `NaN`,
-`bigint`, array holes and cycles, all of which a JSON round-trip destroys. **The codec is still yours:**
-`JSON` is not lossless here, and `NaN` and `±Infinity` come back as `null`, which `createScope` then
-accepts as a real value.
-
-The payload crossed a trust boundary. Validate its application shape first — development checks the
-state-value contract, not whether a cart item has a valid SKU. One of the checks here runs to the
-leaves in a production build, because this is the ingress eddy intends for outside data: an own
-`__proto__` key anywhere inside a domain's preloaded state, which `JSON.parse` preserves, is refused
-by path at construction. The scan is per domain, so it starts at `preloadedState[domain]` rather
-than at the object you pass — a key at that outer level names no hosted domain and is ignored and
-logged like any other.
-
-Only written fields belong on the wire. Views recompute. Seeding from storage and hydrating a server
-render are the same operation here: there is no declared server role and no pinned baseline, so a
-server render is one scope per request and the client is a scope built from what it serialised.
-See [[React#ssr-and-hydration]].
-
-## Diagnostics
-
-Logger, level and error reporting are scope options, so two scopes in one process never write into
-each other's sinks.
+## Settings
 
 ```ts
 const scope = createScope({
@@ -226,18 +121,21 @@ const scope = createScope({
 })
 ```
 
-| Setting            | Default           | Job                                            |
-| ------------------ | ----------------- | ---------------------------------------------- |
-| `logger`           | `console` adapter | Receives diagnostic and error calls            |
-| `logLevel`         | `'silent'`        | Enables `info` or `debug` diagnostics          |
-| `onUnhandledError` | `logger.error`    | Receives failures with no caller-owned promise |
+| Setting            | Default        | Job                                                                               |
+| ------------------ | -------------- | --------------------------------------------------------------------------------- |
+| `logger`           | `console`      | `debug`, `info` and `error` functions                                             |
+| `logLevel`         | `'silent'`     | `'info'` for supersessions, rejections and disposal; `'debug'` for every dispatch |
+| `onUnhandledError` | `logger.error` | Receives every failure that has no caller-owned promise                           |
 
-The three are validated together and refused whole — a scope with half-valid settings is worse than
-one that never opened. They are construction-time state; a test wanting a different level builds a
-second scope.
+They are validated together and refused whole, and they are construction-time: a test that wants a
+different level builds a second scope. `error` lines are never gated by `logLevel` — a silent trace
+is fine, a silent failure channel is not — and a log record is metadata only: scope, address,
+sequence stamps, the names of fields that moved. No payload reaches a sink through any channel
+eddy hands a host.
 
-`onUnhandledError` is handed the error and the action's address, not an `emit`. A reporter that
-raises a toast closes over the scope it belongs to:
+`onUnhandledError` is handed the error and a `ReportedAction` — `type`, `__seq`, `__originSeq` —
+never an `input`, a `result` or an instance id. It receives no `emit`. A reporter that raises a
+toast closes over the scope it belongs to:
 
 ```ts
 let scope: Scope<'cart' | 'toasts'>
@@ -249,93 +147,77 @@ scope = createScope({
 })
 ```
 
-A command's own rejection never reaches the reporter — it is the caller's — so a "toast on any
-failure" rule is that reporter plus one `scope.on('*', …)` tap on the `.failed` addresses.
+A command's own rejection never reaches the reporter — it is its caller's — so "toast on any
+failure" is that reporter plus one `scope.on('*', …)` tap on the `.failed` addresses. A reporter
+that itself throws is backstopped to `console.error`, not to the supplied logger, because a broken
+reporter usually arrived with a broken logger beside it.
 
-`logger.error` is never gated by `logLevel`. A silent trace is not a silent failure channel.
+`onAction` is different from all of these: it sees a copy of every action before the fold, in
+dispatch order. It is what `/testing`'s `createTestScope` uses to record.
 
-| Level      | Events                                                            |
-| ---------- | ----------------------------------------------------------------- |
-| `'silent'` | none — but see above: refusals still reach `logger.error`         |
-| `'info'`   | `rejected`, `superseded`, `disposed`                              |
-| `'debug'`  | `started`, `folded`, `effects`, `settled`, plus all `info` events |
-
-`folded` means committed, not attempted, and is omitted for a no-op fold. A state-changing pure action
-emits `started -> folded -> effects`; a successful command doubles that and ends in `settled`.
+## `inspect`
 
 ```ts
-type LogRecord = {
-  scope: string
-  type?: string
-  address?: string
-  __seq?: number
-  __originSeq?: number
-  fields?: Readonly<Record<string, readonly string[]>>
-  cause?: string
-}
+scope.inspect() // { queueDepth, inFlight: ['cart.add'], live, cascades: { count, lastCause } }
 ```
 
-`fields` holds changed top-level field names per domain, views included. `cause` says what enqueued
-the job **on the current synchronous stack** — `'emit'`, an address, or a watcher identifier. It is
-not a causal chain across time: a handler that emits after an `await` has no stack left to read. The
-label says what can be proved rather than what would be convenient.
+A window, never a lever. `queueDepth` is non-zero only when read from inside a dispatch;
+`inFlight` names every command whose handler has not settled, addresses only; `live` counts the
+invocations the scope still owns; `cascades` counts how many drains the guard has aborted. Nothing
+in eddy reads it; `/testing`'s `settled` does.
 
-**Privacy ceiling.** The diagnostic path never carries action input, result, error, state or derived
-values, and `onUnhandledError` receives a `ReportedAction` — `type` and the stamps only. Three routes
-can still carry application data: `scope` is an unrestricted string you chose, `fields` contains keys
-you authored, and `logger.error` receives raw error objects, which contain whatever the throwing code
-attached. Eddy narrows what it constructs and cannot narrow what it is given.
+## Instances and handles
 
-Logger calls are host code inside a dispatch path, so they are contained: synchronous throws are
-swallowed, rejected thenables are marked handled without being awaited, and a logger's own dispatch is
-dropped by a re-entrancy guard. A reporter that throws does not silence what it was reporting — both
-errors reach `console.error`, deliberately not the configured logger, because a caller who supplied a
-broken reporter has often supplied the logger beside it.
+```ts
+const handle = scope.instance('draft', 'row-1') // { id, read(), emit, dispose() }
+handle.read().text
+await handle.emit('draft.type', 'hello')
+scope.instances('draft') // { 'row-1': { text: 'hello', saved: false } }
+handle.dispose()
+```
 
-Logging is not development-only. If production enables it, production pays for it.
+An instanced domain ([[Domains#instanced-domains]]) is reached through handles. `instance(domain,
+id)` takes a lease on the instance called `id`, seeding it if it does not exist yet, and returns a
+handle whose `emit` carries the identity: the terminal fold of a command emitted through it lands
+in that instance, even if the id was released and retaken while the handler ran, in which case the
+fold is dropped and reported rather than landing on a stranger.
 
-## Isolation
+Leases count. The last handle to `dispose` removes the instance and its state. A handle that has
+been released refuses `read` and `emit`; take a new one. `instances(domain)` is the live aggregate
+keyed by id, `undefined` for an id nobody holds, and it is the only surface that speaks the
+aggregate: `read`, `useDomain`, `useDomainValue` and `ctx.read` refuse an instanced domain at the
+argument, and `instances` refuses an ordinary one.
 
-Two scopes have separate written state, view caches, queues, commands, listeners, watcher teardowns
-and diagnostics. The boundaries:
+Two handles on one id share the instance and each holds its own lease. A command in flight when
+the last lease goes still settles its caller's promise with the handler's outcome.
 
-- factory seeds returning module-owned nested references share those references;
-- effect closures can share module state;
-- the action counter is realm-global, and duplicate package instances share it.
+## `dispose`
 
-A per-request scope is necessary for SSR isolation. It is not sufficient if the domain implementation
-keeps user data in a module array beside it.
+```ts
+scope.dispose()
+```
 
-## Disposal
+Idempotent and synchronous. It rejects everything queued and every command still in flight with
+`CommandAborted`, aborts their signals, clears subscribers and listeners, runs every watcher
+teardown, and clears the view caches. A terminal outcome that had committed before disposal
+interrupted its reactions still resolves.
 
-`dispose()` is idempotent and fully synchronous. It marks the scope disposed, rejects queued work,
-rejects live command promises and aborts their signals, clears subscribers and listeners, runs watcher
-teardowns, and clears watcher values and view caches.
+| After disposal                | Answer                                                           |
+| ----------------------------- | ---------------------------------------------------------------- |
+| `read`, `instances`           | The last committed state, still                                  |
+| `getState`, `getWrittenState` | Throw `CommandAborted`                                           |
+| `emit`, a handle's `emit`     | A rejected promise carrying `CommandAborted`                     |
+| `instance`                    | Throws `CommandAborted`                                          |
+| `subscribe`, `on`             | No registration, a no-op unsubscriber, and an `error` diagnostic |
+| `inspect`                     | Zeros, and the cascade count it had                              |
+| `dispose` again               | Nothing                                                          |
 
-| Operation                     | After disposal                                                      |
-| ----------------------------- | ------------------------------------------------------------------- |
-| `read`                        | still returns the last committed state                              |
-| `getState`, `getWrittenState` | throw `CommandAborted`                                              |
-| `emit`                        | rejected promise carrying `CommandAborted`                          |
-| `subscribe`, `on`             | no registration, a no-op cleanup, and an ungated `error` diagnostic |
-| repeated `dispose`            | no-op                                                               |
+`read` survives because a component unmounting mid-render still has to answer with something, and
+the last committed state is the truthful something. `subscribe` and `on` refuse without throwing
+because React subscribes from a passive effect, and under StrictMode the scope a component captured
+may already be disposed and rebuilt; a throw there turns a remount into a crash. A subtree that
+renders once and never updates is the shape that leaves the diagnostic instead.
 
-`read` survives because a component unmounting mid-render still has to answer, and it answers with
-committed history rather than a live cache. The other reads are refused because a disposed scope
-serving a snapshot is how ownership bugs stay invisible.
-
-`subscribe` and `on` are refused **without throwing**: React's `useSyncExternalStore` subscribes from
-a passive effect, and under StrictMode the captured scope is already disposed and rebuilt. Throwing
-would turn an ordinary remount into a crash, so it is a no-op registration and a log line instead.
-
-**Disposing from inside a reaction does not stop the reactions after it.** One boundary is drawn, and
-a fold that has already committed delivers everything wired to it. So a logout that disposes the scope
-from a subscriber still fires the domain effect wired to that logout, and an effect that POSTs will
-POST with the credential the logout was invalidating. A reaction that must not outlive the scope has
-to check for itself.
-
-Disposal cannot force a handler to stop. It aborts `ctx.signal`, settles the caller, and ignores any
-later outcome. A handler ignoring the signal may continue external work and retain its closure. Own
-the lifetime or own the leak.
-
-There is no per-domain disposal. Domain lifetimes that differ belong in different scopes.
+A watcher or an effect already scheduled by a fold that committed before `dispose()` still runs.
+Disposal draws one boundary for every job kind, and it is at the queue, not inside a reaction. An
+effect that POSTs with a credential a logout invalidated has to check for itself.
