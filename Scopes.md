@@ -40,8 +40,8 @@ development — unsupported values anywhere.
 type Scope<TNames> = {
   readonly name: string
   emit(address, input?): Promise<…>
-  read(domain): Readable<domain>        // an instanced domain: every instance, keyed by id
-  readServer(domain): Readable<domain>
+  read(domain): Readable<domain>        // single-state domains only
+  instances(domain): Record<string, Readable<domain> | undefined>   // instanced domains only
   getState(): Record<TNames, unknown>
   getWrittenState(): Record<TNames, unknown>
   on(descriptor | descriptors, handler): () => void
@@ -54,14 +54,37 @@ type Scope<TNames> = {
 
 ### `read` and `getState`
 
-`read(domain)` returns that domain's written fields and views; for an instanced domain, the aggregate
-of live instances keyed by id. `getState()` returns the root keyed by hosted domain name.
+`read(domain)` returns that domain's written fields and views. It takes a single-state domain only:
+an instanced one has no single state to answer with, and naming one is a compile error at the
+argument. `getState()` returns the root keyed by
+hosted domain name, and shows an instanced domain as its aggregate — it is the whole store, not a
+read of one thing.
 
 Both references stay stable until their state changes. They are shallow-readonly in TypeScript and
 deep-frozen at development ingress. Production returns live, unfrozen objects — mutation corrupts the
 store, and the fact that a cast makes it compile is evidence about casts.
 
 Reads still work after disposal. Disposal ends activity, not observability.
+
+### `instances`
+
+`instances(domain)` is the one surface that speaks the aggregate: every live instance of an instanced
+domain, keyed by id. It is the mirror of `read`, and refuses an ordinary domain — a compile error at
+the argument, and a throw for a caller arriving off the typed path — because `read(domain)` is
+already that domain's state.
+
+Every string is a key of the returned record, so a lookup answers `Readable<domain> | undefined`. One
+instance, with a lease on it, comes from `instance(domain, id)`.
+
+**The record is an ordinary object, so while no instance holds an id that names a member of
+`Object.prototype`, a lookup for that id answers with the member rather than with `undefined`.**
+`instances('draft').toString` is a function, and so are `constructor`, `valueOf` and
+`hasOwnProperty`; the type says `Readable<domain> | undefined`, so a truthy check passes on something
+that is not an instance. An instance actually holding the id shadows it and reads normally, which is
+what makes this a lookup edge rather than a refusal. `getWrittenState()` hands back the same shape
+and carries the same edge. An id is refused only for being empty or `__proto__`, so a server-issued
+one can collide — **reach the aggregate by an id you did not choose through `Object.hasOwn` first**,
+or iterate `Object.keys`, which lists own keys only and never sees these.
 
 ### `subscribe`
 
@@ -155,8 +178,8 @@ const scope = createScope({ domains: [cart, session], preloadedState: { cart: { 
 - values are partial written state, merged over the domain seed;
 - an instanced domain takes an aggregate keyed by id, each value merged over a fresh instance seed;
 - view keys are rejected;
-- each payload is copied at the top level — **what is nested beneath becomes the store's, so do not
-  retain or mutate a payload after handing it over**;
+- each payload is copied to its leaves, so nothing nested beneath it stays shared with the store —
+  retaining a payload and mutating it later changes nothing here;
 - omitted domains use their seeds; unknown domain keys are ignored and logged.
 
 `getWrittenState()` produces exactly that shape, so persistence round-trips:
@@ -177,27 +200,17 @@ reach committed state. The copy carries exactly what state may hold — includin
 accepts as a real value.
 
 The payload crossed a trust boundary. Validate its application shape first — development checks the
-state-value contract, not whether a cart item has a valid SKU.
+state-value contract, not whether a cart item has a valid SKU. One of the checks here runs to the
+leaves in a production build, because this is the ingress eddy intends for outside data: an own
+`__proto__` key anywhere inside a domain's preloaded state, which `JSON.parse` preserves, is refused
+by path at construction. The scan is per domain, so it starts at `preloadedState[domain]` rather
+than at the object you pass — a key at that outer level names no hosted domain and is ignored and
+logged like any other.
 
-### `readServer` and `serverRender`
-
-`serverRender` declares what this scope is doing about server rendering. Declared, never inferred:
-
-| `serverRender` | `readServer` returns                                  | For                                  |
-| -------------- | ----------------------------------------------------- | ------------------------------------ |
-| `'hydrate'`    | the assembled state captured at construction, forever | the client receiving a server render |
-| `'render'`     | live state                                            | the server render itself             |
-| omitted        | live state                                            | everything else                      |
-
-The client may receive a store update before hydration commits; `readServer` still reproduces the
-state used to generate the HTML while `read` reports current state. Using `read` for both creates a
-hydration snapshot the server never rendered. React is understandably unimpressed.
-
-**`preloadedState` does not declare a server render**, and must not: seeding a cart from storage is
-not a server render, and pinning `readServer` for it hands React a baseline nothing produced. Seeding
-and hydrating are separate questions with separate options.
-
-Only written fields belong on the wire. Views recompute.
+Only written fields belong on the wire. Views recompute. Seeding from storage and hydrating a server
+render are the same operation here: there is no declared server role and no pinned baseline, so a
+server render is one scope per request and the client is a scope built from what it serialised.
+See [[React#ssr-and-hydration]].
 
 ## Diagnostics
 
@@ -227,7 +240,7 @@ second scope.
 
 | Level      | Events                                                            |
 | ---------- | ----------------------------------------------------------------- |
-| `'silent'` | none                                                              |
+| `'silent'` | none — but see above: refusals still reach `logger.error`         |
 | `'info'`   | `rejected`, `superseded`, `disposed`                              |
 | `'debug'`  | `started`, `folded`, `effects`, `settled`, plus all `info` events |
 
@@ -283,13 +296,13 @@ keeps user data in a module array beside it.
 rejects live command promises and aborts their signals, clears subscribers and listeners, runs watcher
 teardowns, and clears watcher values and view caches.
 
-| Operation                                   | After disposal                                                      |
-| ------------------------------------------- | ------------------------------------------------------------------- |
-| `read`                                      | still returns the last committed state                              |
-| `getState`, `getWrittenState`, `readServer` | throw `CommandAborted`                                              |
-| `emit`                                      | rejected promise carrying `CommandAborted`                          |
-| `subscribe`, `on`                           | no registration, a no-op cleanup, and an ungated `error` diagnostic |
-| repeated `dispose`                          | no-op                                                               |
+| Operation                     | After disposal                                                      |
+| ----------------------------- | ------------------------------------------------------------------- |
+| `read`                        | still returns the last committed state                              |
+| `getState`, `getWrittenState` | throw `CommandAborted`                                              |
+| `emit`                        | rejected promise carrying `CommandAborted`                          |
+| `subscribe`, `on`             | no registration, a no-op cleanup, and an ungated `error` diagnostic |
+| repeated `dispose`            | no-op                                                               |
 
 `read` survives because a component unmounting mid-render still has to answer, and it answers with
 committed history rather than a live cache. The other reads are refused because a disposed scope

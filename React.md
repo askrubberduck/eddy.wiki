@@ -92,9 +92,10 @@ function ClearCart() {
 }
 ```
 
-Returns the active scope's stable `emit`, narrowed to hosted domains. Commands return rejecting
-promises: attach a handler even when a stage already records the error in state, or the host receives
-an unhandled rejection.
+Returns the active scope's stable `emit`, narrowed to hosted domains — and, being the scope's, it
+carries no instance identity, so an instanced domain's address is a compile error here. That address
+belongs to the `emit` from `useDomainInstance`. Commands return rejecting promises: attach a handler
+even when a stage already records the error in state, or the host receives an unhandled rejection.
 
 ```tsx
 onClick={() => void emit('cart.checkout').catch(report)}
@@ -122,25 +123,54 @@ mounts naming it share one instance deliberately. Omit it and the mount gets its
 opaque, non-empty application string and may be sensitive; eddy addresses state with it and never puts
 it in a diagnostic record. `__proto__` is excluded, because the aggregate is plain state.
 
-- State exists on the first render; the instance is seeded on first use.
+- State exists on the first render; a lease that arrives — nothing else holding the id — seeds the
+  instance, whatever the render before it read.
 - Every handle is one lease. Two handles on one id share state, and the last one out disposes it.
+- **A swap that does not overlap is last-one-out.** React runs every cleanup in a commit before any
+  setup, so replacing one component with another on the same id disposes the instance before the
+  replacement's lease arrives, and the replacement seeds. Overlap the two mounts, or hold a lease
+  outside React across the swap, to hand state over.
 - Unmount releases the lease; changing the id releases the old and acquires the new.
-- `emit` keeps one identity for the life of the mount.
+- **The lease is taken in an effect, so an emit issued before that effect runs addresses the wrong
+  instance or none.** A layout effect, or a ref callback, runs first. On a first mount there is no
+  lease yet, so the emit resolves with the handler's real outcome and its fold is dropped and
+  reported. After an id change it is worse: `emit` still names the instance the previous render
+  leased, so if anything else holds that instance the write succeeds — on the old subject, while the
+  new one does not move and nothing is reported. Emit from an event handler, or from an effect
+  declared after the hook.
+- `emit` keeps one identity for the life of the mount, and always addresses the instance the mount
+  leases. A changed id moves it in the mount effect, with the lease, rather than in the render that
+  names it — so a render React abandons cannot redirect a committed mount's writes.
 - A command in flight when the instance is disposed still settles its caller's promise with the
   handler's real outcome. Only the fold is dropped, and the drop is reported once.
 
 **The instance lives in the scope the provider supplies, not a private one.** So it declares `uses`,
-reads its neighbours, folds in the same transaction as every other domain, and survives being hidden
-and shown again.
+reads its neighbours, folds in the same transaction as every other domain, and survives a hide that
+keeps the mount — `display: none`, a class, an `aria-hidden` wrapper — because nothing there runs
+cleanup.
 
-Domain-level reads always answer the aggregate — `scope.read('upload')`, `useDomain('upload')`,
-`ctx.read('upload')`, `readServer`, `getState`, `useDomainValue`. Only `scope.instance(…).read()`,
-`useDomainInstance`, and a command's own `ctx.state` answer with one instance.
+A hide that unmounts effects is an unmount. React 19's `<Activity mode="hidden">` keeps the DOM and
+tears the effects down, so the mount effect's cleanup releases the lease; if it was the last one, the
+instance and its state go, and showing the subtree again starts from the seed. To keep the state,
+give the instance an id and hold a second lease outside React — `scope.instance('upload', id)`, until
+you dispose it — which is the same rule as anywhere else: the last handle out disposes.
+
+One instance comes from `useDomainInstance`, from `scope.instance(…).read()`, and from a command's
+own `ctx.state`. The aggregate has exactly one accessor, `scope.instances('upload')`. The
+single-state surfaces — `scope.read`, `useDomain`, `useDomainValue`, `ctx.read` — do
+not accept an instanced domain, and naming one is a compile error. Nor do the identity-less emits,
+`scope.emit` and `useEmit`, accept one of its addresses. `getState()` still shows the
+aggregate under the domain's name, because it is the whole store rather than a read of one thing.
 
 React cannot notify external-store subscribers during render, so `useDomainInstance` prepares its
 first snapshot without changing the scope, then acquires and publishes the lease after commit.
 Aggregate subscribers learn of the instance at commit, and a render React abandons never adds a live
-key. Taking a handle directly through `scope.instance` publishes immediately.
+key — nor disturbs one. The lease follows the identity rather than the render, so a re-render after a
+discarded one keeps it instead of releasing and retaking it, which would drop the fold of anything
+already in flight. What that re-render prepares is not a lease and holds no snapshot of one, so
+mounting it later — which is what React 19 does when it shows a hidden subtree again — seeds the
+instance instead of restoring what the rebuild read. Taking a handle directly through
+`scope.instance` publishes immediately.
 
 See [[Domains#instanced-domains]] for the declaration side.
 
@@ -166,7 +196,6 @@ const html = renderToString(
 const clientScope = createScope({
   domains: [cart, session],
   preloadedState: payload,
-  serverRender: 'hydrate',
 })
 
 hydrateRoot(
@@ -180,10 +209,10 @@ hydrateRoot(
 Both providers are required. The factory scope is a valid fallback, so React cannot detect that a
 request scope was created and then left beside the tree like an unused fire extinguisher.
 
-`serverRender: 'hydrate'` captures the initial assembled state for `readServer`, which React uses as
-`getServerSnapshot` while `read` stays free to advance. **`preloadedState` alone does not do this and
-must not:** seeding a cart from `localStorage` is not a server render. Omitting the declaration while
-hydrating produces recoverable hydration errors and a replaced server DOM.
+There is no pinned server snapshot. The binding hands `useSyncExternalStore` the live read as its
+server snapshot too, so the client must hold still until hydration commits: a store that moves during
+the hydration pass is a recoverable mismatch and a replaced DOM, as it is for any external store.
+Emit after `hydrateRoot` has committed, not from a render.
 
 Serialize written fields only; views recompute. Validate and safely embed the payload — binding code
 does not sanitize a script tag on the application's behalf.
@@ -227,12 +256,8 @@ destroys the identity signal and pays a traversal on every update, and a deep re
 into nested live state in production. The core owns change detection; a binding should not stage a
 rival election.
 
-Map both snapshots where the framework distinguishes them:
-
-```ts
-getSnapshot: () => scope.read(domain)
-getServerSnapshot: () => scope.readServer(domain)
-```
+Where the framework distinguishes a server snapshot, hand it the same read; eddy keeps no separate
+baseline.
 
 A selector helper needs to cache four things — source state reference, selector identity, comparator
 identity, selected value — and return the previous result when a new one compares equal. Use the

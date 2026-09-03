@@ -21,14 +21,21 @@ declare module '@askrubberduck/eddy' {
 }
 ```
 
-`DomainType` has four slots:
+`DomainType` has five slots:
 
-| Slot       | Meaning                                 | Default  |
-| ---------- | --------------------------------------- | -------- |
-| `TState`   | Fields reducers may write               | required |
-| `TActions` | `Cmd` and `Reduce` declarations         | required |
-| `TViews`   | Fields view machinery produces          | `{}`     |
-| `TUses`    | Neighbour domains this domain may reach | `never`  |
+| Slot         | Meaning                                 | Default  |
+| ------------ | --------------------------------------- | -------- |
+| `TState`     | Fields reducers may write               | required |
+| `TActions`   | `Cmd` and `Reduce` declarations         | required |
+| `TViews`     | Fields view machinery produces          | `{}`     |
+| `TUses`      | Neighbour domains this domain may reach | `never`  |
+| `TInstanced` | Whether the domain is held per instance | `false`  |
+
+**`TInstanced` is what the instanced surfaces read**, so a domain declared `instanced: true` at
+runtime must say so in the registry too — `DomainType<DraftState, DraftActions, {}, never, true>`.
+Setting only the runtime flag leaves the registry saying `false`, and `scope.instance`,
+`scope.instances` and `useDomainInstance` then refuse the domain at the type while the runtime
+accepts it.
 
 The `Domains` augmentation is the type registry. It drives addresses, inputs, results, readable
 state, `ctx.read`, `ctx.emit`, `on`, and `effects`. No value import between domains is required.
@@ -143,11 +150,16 @@ views: {
 Readers get one object. `scope.read('cart').items` is written, `.subtotal` is derived, and a reader
 should not need a family history before using a number.
 
-Views resolve through a read-only lens over written state and other views, so reading another view
+Views resolve through a lens over written state and other views, so reading another view
 resolves it recursively — dependencies are lazy and branch-sensitive with no second graph to
 maintain. For each view, per pass: run the selector, compare its result with the cached input, return
 the cached value if equal, otherwise run the transform and keep the old reference if the new result
 is deeply equal.
+
+**The lens is read-only in a development build, and a write to it is dropped in production.** A view
+input selector reads state; writing to the lens throws where development can say so, and in
+production the assignment silently does nothing — the lens is built per pass and discarded, so
+nothing is corrupted either way, but only one of the two builds tells you.
 
 **Select the smallest honest input.** Selecting the whole state makes every unrelated change eligible
 to recompute. Memoisation cannot rescue an input contract that declares everything relevant.
@@ -286,18 +298,24 @@ Three rules, each found the hard way:
 one in a failure report, a diagnostic record, or a dropped-fold message. Those name the domain and
 the action; which instance it was is yours to find in your own logs.
 
-**A read of an instanced domain answers with every instance, keyed by id.** `scope.read`,
-`readServer`, `getWrittenState`, `preloadedState` and `useDomain` all speak that shape. One instance
-comes from `scope.instance(domain, id)`, from `useDomainInstance`, or from `ctx.state` inside its own
-command. A preload is therefore `{ draft: { 'row-1': { text: 'hi' } } }`, never
-`{ draft: { text: 'hi' } }` — the second creates an instance called `text`.
+**An instanced domain has no single state, and every instance keyed by id is a separate surface.**
+One instance comes from `scope.instance(domain, id)`, from `useDomainInstance`, or from `ctx.state`
+inside its own command. The live aggregate comes from `scope.instances(domain)`, and nowhere else:
+`scope.read`, `useDomain`, `useDomainValue` and `ctx.read` are single-state surfaces
+and do not accept an instanced domain. Persistence speaks the aggregate shape independently —
+`getWrittenState` and `preloadedState` are about the whole domain, not a read of one thing — so a
+preload is `{ draft: { 'row-1': { text: 'hi' } } }`, never `{ draft: { text: 'hi' } }`: the second
+creates an instance called `text`.
 
 **The last holder disposes.** Two components naming one id share one instance; taking it counts a
 holder and disposing releases one. State goes when the count reaches zero, so a shared row survives
 one of its two viewers unmounting.
 
 The identity travels on the action, so a command's terminal stages fold back into the instance they
-were emitted from. There is no registry to register with and nothing to unregister.
+were emitted from. There is no registry to register with and nothing to unregister. It is also why
+`scope.emit` and `useEmit` refuse an instanced domain's address: they carry no identity, so there is
+no instance for the fold to land in. The handle's `emit`, the one `useDomainInstance` returns, and
+`ctx.emit` inside the domain's own command all carry one and accept it.
 
 An instanced domain may not declare views: a view derives from one readable state and this has one
 per instance. Derive in the reader, or hold the value in a domain that is not instanced.

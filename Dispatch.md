@@ -64,6 +64,12 @@ await scope.emit('cart.clear')
 `emit` validates the address, the hosted domain, the declared action, and scope lifetime. It does not
 validate `input`. Validate external data before emitting it.
 
+`scope.emit` refuses an instanced domain's address at the type, because a scope-level emit names no
+instance for the fold to land in. Emit those from the handle `scope.instance(domain, id)` or
+`useDomainInstance` returns, or from `ctx.emit` inside the domain's own command — each carries the
+identity. Observing them is unaffected: `scope.on('draft.save')` and both of its terminal addresses
+are unchanged.
+
 ## Reducers
 
 `reduce` takes a constant partial state or a function:

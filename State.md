@@ -73,6 +73,14 @@ every ingress is walked, unsupported values throw a path-bearing `TypeError`, an
 are frozen in place. In a browser build where `process` is absent, or in a production build, neither
 happens.
 
+One ingress is scanned to its leaves in every build, and only one: a domain's preloaded state is
+walked for an own `__proto__` key. A persisted payload read back with `JSON.parse` keeps that key,
+and a reader copying such a value out with `Object.assign` has its target's prototype replaced — so
+construction is refused and the refusal names the path. What is exclusive here is the depth, not the
+checking: every other ingress still refuses a `__proto__` at the top level in every build, and walks
+deeper only in development. It is one walk per preloaded domain at construction and nothing on the
+fold path, which is what keeps the rest of this section true.
+
 The freeze is deliberately imperfect: ordinary property writes are stopped, strict-mode assignment
 throws, sloppy-mode assignment may silently do nothing, and a live reference mutated in production can
 defeat change detection through identity equality. It is an alarm on every door of the building you
@@ -80,9 +88,10 @@ inspect, and no doors at all in the one you ship.
 
 ## Clone boundaries
 
-Value seeds and preloaded state are copied at the top level only. Nested values are shared, so
-ownership is yours to arrange: a factory seed for anything non-trivial, and no retained reference to a
-preload payload.
+Value seeds and preloaded state are copied to their leaves, so nothing you hand in stays shared with
+the store — measured in a production build, where a nested object reached through `read` is not the
+one that was passed. Retaining a payload and mutating it afterwards changes nothing in the store, and
+a factory seed is about giving each scope its own value rather than about defending against aliasing.
 
 `getWrittenState` is the one place that copies deeply, because a caller is promised it may edit what
 it is about to serialize. That copy is eddy's own walk over supported state rather than
