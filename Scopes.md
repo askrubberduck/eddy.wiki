@@ -76,7 +76,7 @@ const scope = createScope({ domains: [cart, session], preloadedState: JSON.parse
 
 `preloadedState` is keyed by domain name, and each entry is a partial of that domain's written
 fields, merged over the seed at the top level. A key naming no hosted domain is ignored and
-logged at `info`. A view key is refused. A `Date` is refused in development.
+logged at `info`. A view key is refused. A `Map` is refused in development.
 
 The payload crossed a trust boundary, and one check runs to its leaves in every build: an own
 `__proto__` key anywhere inside a domain's preload is refused by path, because `JSON.parse`

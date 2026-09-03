@@ -77,7 +77,7 @@ carries a result, `'cart.clear.done'` does not exist because `clear` is not a co
 type DomainType<TState, TActions, TViews = {}, TUses extends DomainName = never, TInstanced extends boolean = false>
 ```
 
-- `TState` — the written fields. Primitives, plain objects, arrays; see [[State]].
+- `TState` — the written fields. Primitives, plain objects, arrays, Dates; see [[State]].
 - `TActions` — a record of `Reduce<Input>` and `Cmd<Input, Result>`. Both default `Input` to
   `void`, which makes `emit('cart.clear')` take no second argument.
 - `TViews` — the derived fields, keyed by view name. Absent by default.
@@ -99,7 +99,7 @@ per scope. The factory has to build a fresh object each time: a development buil
 that returns the same root twice, because every scope would then share one state graph, and the
 first symptom of that is a test that passes alone and fails in a suite.
 
-The seed is validated like any other state on the way in. A seed holding a `Date` is refused at
+The seed is validated like any other state on the way in. A seed holding a `Map` is refused at
 construction, not at the first fold that happens to touch it.
 
 ## `actions`
