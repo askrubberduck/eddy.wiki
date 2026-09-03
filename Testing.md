@@ -47,7 +47,8 @@ Prefer awaiting the promise that owns the work: `await scope.emit('cart.add', in
 
 `settled(scope)` asks the scope. It returns once nothing is queued and no command handler is
 outstanding, and throws — naming the scope and the addresses still in flight — rather than hanging.
-Use it whenever the thing being waited for is the scope's own work.
+Use it whenever the thing being waited for is the scope's own work. A reaction's continuation past
+its own `await` is not the scope's work, and `settled` returns without it.
 
 `flush(times = 3)` yields to the host a fixed number of times. It waits for nothing in particular,
 which is exactly right for work the scope does not track: an async effect is detached the moment it

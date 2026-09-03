@@ -236,6 +236,22 @@ The three are validated together and refused whole — a scope with half-valid s
 one that never opened. They are construction-time state; a test wanting a different level builds a
 second scope.
 
+`onUnhandledError` is handed the error and the action's address, not an `emit`. A reporter that
+raises a toast closes over the scope it belongs to:
+
+```ts
+let scope: Scope<'cart' | 'toasts'>
+scope = createScope({
+  domains: [cart, toasts],
+  onUnhandledError: (error, action) => {
+    void scope.emit('toasts.raise', { message: action?.type.startsWith('cart.') ? 'Cart error' : 'Error' })
+  },
+})
+```
+
+A command's own rejection never reaches the reporter — it is the caller's — so a "toast on any
+failure" rule is that reporter plus one `scope.on('*', …)` tap on the `.failed` addresses.
+
 `logger.error` is never gated by `logLevel`. A silent trace is not a silent failure channel.
 
 | Level      | Events                                                            |

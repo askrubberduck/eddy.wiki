@@ -61,6 +61,12 @@ await scope.emit('cart.clear')
 - address validation and fold failures reject the same promise;
 - a top-level pure action completes its synchronous fold before `emit` returns.
 
+The promise covers the fold, not the reactions to it. An effect or a watcher handler runs to its
+first `await` inside the dispatch; whatever it does after that happens after the caller has resumed,
+and `settled()` from `/testing` does not wait for it either. Work a caller must see finished is a
+command the caller awaits — an `auth.init` that awaits the neighbour commands it depends on — never
+a reaction the caller cannot see.
+
 `emit` validates the address, the hosted domain, the declared action, and scope lifetime. It does not
 validate `input`. Validate external data before emitting it.
 
@@ -71,6 +77,9 @@ identity. Observing them is unaffected: `scope.on('draft.save')` and both of its
 are unchanged.
 
 ## Reducers
+
+A reducer that folds nothing declares an action that exists to be observed: `registered: reduce({})`
+notifies nobody and commits nothing, and `on`, `effects` and `scope.on` still see it.
 
 `reduce` takes a constant partial state or a function:
 
