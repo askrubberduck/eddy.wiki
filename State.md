@@ -1,101 +1,114 @@
-# State
+State is data: primitives, plain objects, arrays and Dates, nested as deep as you like and nothing
+else. That one rule is what lets a development build freeze everything, lets equality decide
+whether a fold changed anything, and lets written state leave the process and come back. Where the
+rule is enforced depends on the build: development refuses, production trusts.
 
-What state may hold, when two values count as the same, and which build enforces which promise. The
-duck keeps this page short because every rule on it is a refusal, and refusals are easiest to
-remember when there are few.
+## The example on this page
+
+A domain whose seed carries every kind of value state may hold.
+
+```ts
+import { createScope, defineDomain, reduce } from '@askrubberduck/eddy'
+import type { DomainType, Reduce } from '@askrubberduck/eddy'
+
+type Note = { text: string; tags: readonly string[]; pinned: boolean; at: Date }
+type NotesState = { notes: Note[]; cursor: number | null; quota: bigint }
+type NotesActions = { add: Reduce<Note>; pin: Reduce<{ index: number }> }
+
+declare module '@askrubberduck/eddy' {
+  interface Domains {
+    notes: DomainType<NotesState, NotesActions>
+  }
+}
+
+export const notes = defineDomain('notes', [], {
+  state: () => ({ notes: [], cursor: null, quota: 100n }),
+  actions: {
+    add: reduce((state, action) => ({ notes: [...state.notes, action.input] })),
+    pin: reduce((state, action) => ({
+      notes: state.notes.map((note, index) => (index === action.input.index ? { ...note, pinned: true } : note)),
+    })),
+  },
+})
+
+export const scope = createScope({ domains: [notes] })
+```
 
 ## What state may hold
 
-Primitives, plain objects, arrays, and a `Date`. That is the whole list.
+`StateValue` is the type: `undefined`, `null`, a boolean, a number, a string, a bigint, a `Date`, an
+array of state values, or a plain object of them. A `Date` is admitted when it is a clean local one —
+`Date.prototype`, a time value, and not one own property — and two Dates are compared by their time,
+invalid ones included.
 
-| Allowed                                            | Refused                                                                  |
-| -------------------------------------------------- | ------------------------------------------------------------------------ |
-| `string`, `number`, `boolean`, `bigint`            | `RegExp`, `Error`, `Map`, `Set`                                          |
-| `null`, `undefined`                                | functions, symbols, class instances, typed arrays, promises              |
-| plain objects with string keys and data properties | accessor properties, non-enumerable properties, symbol keys, `__proto__` |
-| arrays with data elements, holes included          | arrays from another realm, objects with a null or foreign prototype      |
-| a `Date`, invalid ones included                    | a `Date` carrying any own key, a `Date` from another realm, a subclass   |
+Refused, by name, with the thing to carry instead: a `Map` and a `Set` (carry an array of entries), a
+`RegExp` (carry its source), an `Error` (carry a message and a code), a class instance, a
+null-prototype object, a function, a symbol as a key or a value, a typed array, an accessor
+property, a non-enumerable property, and an array, object or `Date` from another realm. A `Date`
+with a property of its own, or a subclass of `Date`, is refused too, because equality is about to
+trust the time value and must not silently ignore anything beside it.
 
-Carry what a refused value stands for: a pattern source instead of a `RegExp`, an array of entries
-instead of a `Map`, a message and a code instead of an `Error`. Everything on the left but the
-`Date` survives `JSON.stringify` and comes back the same, which is the point: state that can be
-persisted, diffed, and copied by a function fifty lines long that needs no host feature React
-Native lacks. The `Date` is the one exception the duck allows, because every application has one
-and none of them enjoyed carrying a timestamp instead; what it costs is two sentences below.
+A `__proto__` key is refused as a field name in every build, because the scope carries fields out to
+readers as own properties, and a reader copying one back with a bracket assignment would reach the
+prototype instead of the object.
 
-The exported `StateValue` type says the same thing at compile time, so a state type declared
-against it is told at the declaration rather than at the first fold.
+## Development refuses, production trusts
 
-`NaN`, `undefined` as a value, `bigint`, array holes and a `Date` are preserved exactly where they
-are allowed; a JSON round trip would lose them, and `getWrittenState()` does not. A `Date` comes
-out of `getWrittenState()` as a `Date` and out of `JSON.parse` as a string: revive it at the parse,
-or keep a timestamp in state if you persist.
+A build is development unless `process.env.NODE_ENV` is `'production'`; a runtime with no `process`
+at all, such as a script tag in a browser, is production too and pays nothing. The check is written
+so a bundler that replaces `process.env.NODE_ENV` erases the development branch.
 
-## Development refuses; production trusts
+In development every ingress is walked and refused if it breaks the rule — the seed, the preloaded
+state, what a stage returns, a view's input and its value, a watcher's value — and everything the
+scope publishes is frozen to the leaves, so a nested write throws instead of silently defeating
+change detection. The exception the freeze cannot make is `Date.prototype.setTime`, which mutates an
+internal slot; build a new `Date` instead.
 
-A development build — `process.env.NODE_ENV` anything but `'production'` — walks every value on
-its way into state and refuses one the table refuses, naming the path: the seed, a preload, the
-partial a stage returned, a view's input and its value, a watcher's source. It then deep-freezes
-what it publishes, so a reducer that mutates the state it was handed throws where it stands.
+In production there is no walk and no freeze. A stage that returns something other than a plain
+object is still refused, a stage that writes a view key is still refused, and the preloaded state is
+still scanned to its leaves for a `__proto__` key, because that is the one ingress meant for data
+from outside the process. Everything else is trusted: a reducer that mutates the state it was handed
+keeps the mutation even when the action rejects, and nothing notices. The contract is stated so
+that a hot-path scan does not have to make it true.
 
-A production build does neither. No walk, no freeze. What you fold is what the store holds, and a
-reducer that mutates the previous state mutates the object a rendered component is still reading.
-The contract is written this way rather than pretending a hot-path scan makes it true; run your
-tests in development and the build catches what the tests reach.
+## Equality, and what counts as a change
 
-One exception, in every build: `preloadedState` is the ingress eddy intends for data from outside —
-`getWrittenState()` output persisted, read back with `JSON.parse`, handed straight back — and
-`JSON.parse` keeps an own `__proto__` key. That key is refused to the leaves, in production too,
-once per preloaded domain at construction and never on the fold path. Every other `__proto__` check
-in production is at the top level of what an application writes itself.
+Equality is structural and deep: two objects with the same keys and equal values are equal, two
+arrays likewise, `NaN` equals `NaN`, and a `Date` equals a `Date` with the same time. A stage whose
+output is equal to what is written folds nothing. A field that one stage moved and a later stage put
+back has not moved. A key that arrives holding `undefined` where none existed has moved, because
+presence is part of the shape.
 
-## Immutability
+The consequence is reference stability at every level. A domain that did not move keeps its state
+object, so a component subscribed to it does not render; a view whose input held still keeps its
+value; the object `getState()` returns is replaced only when some domain moved.
 
-Every object a scope hands out — `read()`, `getState()`, a handle's `read()`, the state a reducer
-or a selector receives — is the committed object, not a copy. Development freezes it. Production
-trusts you not to write to it, and the types say `readonly` at the top level.
+## Persistence
 
-`getWrittenState()` is the one read that copies, because its output is meant to leave the process
-and come back, and a caller editing a copy must not be editing the store.
+`getWrittenState()` hands back the written fields of every domain, cloned, with no view keys, and
+`preloadedState` accepts that shape back:
 
-A `Date` is the one value the freeze cannot protect: its time lives in an internal slot, not a
-property, so `setTime` on a frozen `Date` succeeds in every build and moves committed state with no
-fold, no notification and no diagnostic. Treat a `Date` as a value. Build a new one.
+```ts
+const saved = scope.getWrittenState()
 
-## When two values are the same
+const restored = createScope({ domains: [notes], preloadedState: saved })
+restored.read('notes').quota // 100n
+```
 
-Structural equality over the allowed space: two primitives by `Object.is`, two arrays by length and
-elements, two plain objects by own enumerable keys and values, recursively, cycles included; two
-Dates by their time value, so two invalid ones are equal and a `Date` carrying any own key compares
-by identity alone. Presence
-is part of the shape — `{ a: undefined }` and `{}` differ — because a reader asking `'a' in state`
-gets different answers.
+A preloaded domain is a partial: the fields it names are merged over the seed, and the rest come
+from the seed. Views are recomputed from what arrived, and a payload that names a view key, that is
+not a plain object, or that names a domain the scope does not host is refused, refused, and logged
+and ignored, respectively.
 
-This comparison decides:
+`JSON.stringify` is the application's choice and has two consequences: a `bigint` throws, and a
+`Date` becomes a string, so a reviver or a timestamp field is needed on the way back. `getState()`
+includes views and is for reading, not for saving.
 
-- whether a fold moved anything: a stage returning values equal to what is there commits nothing,
-  so `read()` keeps returning the same object and subscribers are not notified;
-- whether a view's input moved, and therefore whether its transform runs;
-- whether a view's output moved, and therefore whether the previous value keeps its identity;
-- whether a watcher's source moved, and therefore whether its handler fires.
+## Ask the duck
 
-Identity is the signal a consumer should use. `useDomainValue` compares selected values shallowly
-by default; a binding for another framework needs one `===` on `read()`.
-
-## What moves, exactly
-
-A fold's partial is merged at the top level: `{ items: next }` replaces `items` and leaves every
-other field. A field the partial names with a value equal to the current one has not moved. A field
-one stage moves and a later stage in the same dispatch puts back has not moved either — the
-comparison is against the committed state, after every stage has run.
-
-A no-op is still a dispatch. `on` folds, effects and `scope.on` listeners see the action; only the
-commit, the notification and the watchers are skipped.
-
-## Cross-realm
-
-An array or an object built in another realm — an iframe, a `vm` context, a worker's structured
-clone in some hosts — has a different `Array.prototype` or `Object.prototype`, and structural
-equality dispatches on the prototype. Such a value could never compare equal to its twin, so every
-fold would republish. Development refuses it as "from another realm", a `Date` included. Copy it
-into the current realm at the boundary.
+- Is it data, or is it a handle — a socket, a cache, an element? A handle is held by the module that
+  opened it, and state holds the id.
+- Would a copy of it be as good as the original? If not, it is not a state value, whatever its
+  type says.
+- Is a `Date` doing the work of a number? A timestamp survives JSON; a `Date` survives the freeze
+  only if nothing calls `setTime` on it.
